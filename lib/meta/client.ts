@@ -835,7 +835,8 @@ export async function subscribeInstagramAccountToWebhooks(
         Authorization: `Bearer ${accessToken}`,
       },
       body: JSON.stringify({
-        subscribed_fields: ["comments", "messages"],
+        // messaging_postbacks carries button taps (opening-DM and second-button replies).
+        subscribed_fields: ["comments", "messages", "messaging_postbacks"],
       }),
     }
   );
