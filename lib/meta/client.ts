@@ -292,10 +292,20 @@ export interface LinkButton {
   url: string;
 }
 
-function toWebUrlButtons(buttons: LinkButton[]) {
-  return buttons
-    .slice(0, 3)
-    .map((b) => ({ type: "web_url", url: b.url, title: b.title.slice(0, 20) }));
+/** A postback button that can ride along with link buttons. */
+export interface PostbackButton {
+  title: string;
+  payload: string;
+}
+
+export type TemplateButton = LinkButton | PostbackButton;
+
+function toWebUrlButtons(buttons: TemplateButton[]) {
+  return buttons.slice(0, 3).map((b) =>
+    "payload" in b
+      ? { type: "postback", payload: b.payload, title: b.title.slice(0, 20) }
+      : { type: "web_url", url: b.url, title: b.title.slice(0, 20) }
+  );
 }
 
 /**
@@ -308,7 +318,7 @@ export async function sendPrivateReplyWithLinkButton(
   instagramAccountId: string,
   commentId: string,
   text: string,
-  buttons: LinkButton[]
+  buttons: TemplateButton[]
 ): Promise<{ recipient_id: string; message_id: string }> {
   const response = await fetch(
     `${instagramGraphBase()}/${instagramAccountId}/messages`,

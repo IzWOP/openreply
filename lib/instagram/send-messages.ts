@@ -67,10 +67,12 @@ async function sendZernioMessage({
   };
 }
 
-function linkButtons(buttons: meta.LinkButton[]): Button[] {
-  return buttons
-    .slice(0, 3)
-    .map(({ title, url }) => ({ type: "url", title: title.slice(0, 20), url }));
+function linkButtons(buttons: meta.TemplateButton[]): Button[] {
+  return buttons.slice(0, 3).map((b) =>
+    "payload" in b
+      ? { type: "postback", title: b.title.slice(0, 20), payload: b.payload }
+      : { type: "url", title: b.title.slice(0, 20), url: b.url }
+  );
 }
 
 export async function sendPrivateReply({
@@ -175,7 +177,7 @@ export async function sendPrivateReplyWithLinkButton({
   instagramAccountId: string;
   commentId: string;
   text: string;
-  buttons: meta.LinkButton[];
+  buttons: meta.TemplateButton[];
   postId?: string;
 }) {
   if (context.provider === "META")

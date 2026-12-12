@@ -1756,3 +1756,127 @@ it("retains the public reply claim if sending succeeded but its log write failed
   expect(sendCommentReply).toHaveBeenCalledTimes(1);
   expect(mockSendPrivateReply).toHaveBeenCalledTimes(1);
 });
+
+describe("DM Worker — second button (work or hire)", () => {
+  const choiceAutomation = {
+    ...mockAutomation,
+    dmMessage: "Hi {username}! Are you looking for work, or looking to hire us?",
+    linkButtonLabel: "Looking for work",
+    secondButtonLabel: "Looking to hire us",
+    secondButtonReply: "Great! Tell us the job, the city and the date.",
+    trackedLinks: [
+      { slug: "apply1", label: "Apply", destinationUrl: "https://crew-kit.vercel.app/ya/en" },
+    ],
+  };
+
+  it("sends the Apply link button and the hire button in one private reply", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([choiceAutomation]);
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    expect(mockSendPrivateReplyWithLinkButton).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "comment_555",
+      "Hi commenter_user! Are you looking for work, or looking to hire us?",
+      [
+        { title: "Looking for work", url: "http://localhost:3000/r/apply1" },
+        { title: "Looking to hire us", payload: "ask:auto_789" },
+      ]
+    );
+  });
+
+  it("keeps a slot for the hire button when there are three links", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...choiceAutomation,
+        trackedLinks: [
+          { slug: "a", label: "A", destinationUrl: "https://a.example" },
+          { slug: "b", label: "B", destinationUrl: "https://b.example" },
+          { slug: "c", label: "C", destinationUrl: "https://c.example" },
+        ],
+      },
+    ]);
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    const buttons = mockSendPrivateReplyWithLinkButton.mock.calls[0][4];
+    expect(buttons).toHaveLength(3);
+    expect(buttons[2]).toEqual({ title: "Looking to hire us", payload: "ask:auto_789" });
+  });
+
+  it("does not show the hire button unless both label and reply are set", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...choiceAutomation, secondButtonReply: "  " },
+    ]);
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    const buttons = mockSendPrivateReplyWithLinkButton.mock.calls[0][4];
+    expect(buttons).toEqual([
+      { title: "Looking for work", url: "http://localhost:3000/r/apply1" },
+    ]);
+  });
+
+  it("answers a hire tap with the reply text as a plain DM and logs it", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    mockPrisma.automation.findFirst.mockResolvedValue(choiceAutomation);
+    const processor = getProcessor();
+    await processor(
+      createMockPostbackJob({
+        instagramAccountId: "ig_456",
+        userId: "commenter_999",
+        payload: "ask:auto_789",
+        mid: "mid_1",
+      })
+    );
+
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Great! Tell us the job, the city and the date."
+    );
+    expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          automationId_commentId: { automationId: "auto_789", commentId: "ask:mid_1" },
+        },
+        create: expect.objectContaining({ status: "SENT" }),
+      })
+    );
+  });
+
+  it("never answers the hire button from a read fallback", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(choiceAutomation);
+    const processor = getProcessor();
+    await processor(
+      createMockPostbackJob({
+        instagramAccountId: "ig_456",
+        userId: "commenter_999",
+        payload: "ask:auto_789",
+        fallback: true,
+      })
+    );
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+  });
+
+  it("ignores a hire tap for a campaign with no reply text, or another account's campaign", async () => {
+    const processor = getProcessor();
+    mockPrisma.automation.findFirst.mockResolvedValue({ ...choiceAutomation, secondButtonReply: null });
+    await processor(createMockPostbackJob({ instagramAccountId: "ig_456", userId: "u", payload: "ask:auto_789" }));
+    mockPrisma.automation.findFirst.mockResolvedValue(choiceAutomation);
+    await processor(createMockPostbackJob({ instagramAccountId: "ig_other", userId: "u", payload: "ask:auto_789" }));
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+  });
+
+  it("does not send the Apply link when the hire button is tapped", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(choiceAutomation);
+    const processor = getProcessor();
+    await processor(createMockPostbackJob({ instagramAccountId: "ig_456", userId: "u", payload: "ask:auto_789", mid: "m2" }));
+    for (const call of mockSendDirectMessage.mock.calls) {
+      expect(String(call[3])).not.toContain("/r/apply1");
+    }
+  });
+});

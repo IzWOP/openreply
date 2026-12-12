@@ -53,6 +53,7 @@ import {
 import { TRACKED_LINK_ORDER } from "@/lib/tracking/link-order";
 
 import { ZernioApiError } from "@/lib/zernio/client";
+import type { PostbackButton, TemplateButton } from "@/lib/meta/client";
 
 const BACKOFF_DELAYS = [5 * 60 * 1000, 15 * 60 * 1000, 45 * 60 * 1000];
 
@@ -174,6 +175,22 @@ function buildInlineLinkFallback(
     .slice(1)
     .map((link) => buildTrackedUrl(link.slug));
   return extraUrls.length > 0 ? `${base}\n${extraUrls.join("\n")}` : base;
+}
+
+/**
+ * The optional second button of a link DM ("Looking to hire us"). Shown only
+ * when both its label and its reply are set. Tapping it sends an `ask:`
+ * postback, answered by processAskPostback with the reply text.
+ */
+export function secondButtonFor(automation: {
+  id: string;
+  secondButtonLabel?: string | null;
+  secondButtonReply?: string | null;
+}): PostbackButton | null {
+  const title = automation.secondButtonLabel?.trim();
+  const reply = automation.secondButtonReply?.trim();
+  if (!title || !reply) return null;
+  return { title, payload: `ask:${automation.id}` };
 }
 
 type RevealAutomation = {
@@ -686,17 +703,23 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           payload: `followcheck:${automation.id}`,
           postId: mediaId,
         });
-      } else if (automation.trackedLinks.length > 0) {
+      } else if (
+        automation.trackedLinks.length > 0 ||
+        secondButtonFor(automation)
+      ) {
         // Try button template first; if Meta rejects it, fall back to inline links.
+        const second = secondButtonFor(automation);
         const bodyText =
           renderMessageWithoutLink({
             message: automation.dmMessage,
             commenterName,
           }) || "Here's your link:";
-        const buttons = buildLinkButtons(
-          automation.trackedLinks,
+        const buttons: TemplateButton[] = buildLinkButtons(
+          // Instagram allows 3 buttons; keep one slot for the second button.
+          automation.trackedLinks.slice(0, second ? 2 : 3),
           automation.linkButtonLabel
         );
+        if (second) buttons.push(second);
 
         try {
           await sendPrivateReplyWithLinkButton({
@@ -717,12 +740,16 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
             "[DM Worker] Button template rejected, falling back to inline link:",
             formatError(buttonError)
           );
-          const fallbackMessage = buildInlineLinkFallback(
+          const inlineFallback = buildInlineLinkFallback(
             automation.dmMessage,
             commenterName,
             automation.trackedLinks,
             bodyText
           );
+          // No buttons in plain text, so spell the second choice out.
+          const fallbackMessage = second
+            ? `${inlineFallback}\n\n${automation.secondButtonReply!.trim()}`
+            : inlineFallback;
           try {
             await sendPrivateReply({
               context: accessToken,
@@ -877,6 +904,12 @@ async function sendFollowRecheckAck({
  */
 async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   const { instagramAccountId, userId, payload, fallback } = job.data;
+
+  if (payload.startsWith("ask:")) {
+    // A read fallback never answers the second button: only a real tap does.
+    if (fallback) return;
+    return processAskPostback(job);
+  }
 
   const isFollowCheck = payload.startsWith("followcheck:");
   if (!isFollowCheck && !payload.startsWith("reveal:")) return;
@@ -1193,6 +1226,122 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
         commenterName,
         commentText: "(button tap)",
         commentId: dedupeId,
+        status: "FAILED",
+        errorMessage: formatError(error),
+        dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
+      },
+      update: {
+        status: "FAILED",
+        errorMessage: formatError(error),
+        dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
+      },
+    });
+    throw error;
+  }
+}
+
+/**
+ * Answer a tap on a link DM's second button (payload `ask:<automationId>`)
+ * with that campaign's secondButtonReply, as a plain DM. The tap opened the
+ * messaging window, so a direct message is allowed. Each tap (its own mid) is
+ * answered once.
+ */
+async function processAskPostback(job: Job<ProcessPostbackJob>): Promise<void> {
+  const { instagramAccountId, userId, payload } = job.data;
+  const automationId = payload.slice("ask:".length).split(":")[0];
+
+  const automation = await prisma.automation.findFirst({
+    where: { id: automationId, isActive: true, ...connectionScope(job.data) },
+    include: { instagramAccount: true },
+  });
+  const reply = automation?.secondButtonReply?.trim();
+  if (
+    !automation ||
+    !reply ||
+    automation.instagramAccount.instagramId !== instagramAccountId ||
+    !hasInstagramCredentials(automation.instagramAccount)
+  ) {
+    return;
+  }
+
+  // The comment that started this was logged under the same campaign, so
+  // its name is there for {username}.
+  const priorLog = await prisma.dmLog.findFirst({
+    where: { automationId: automation.id, commenterId: userId },
+    select: { commenterName: true },
+  });
+  const commenterName = priorLog?.commenterName ?? null;
+
+  let accessToken: InstagramContext;
+  try {
+    accessToken = await createInstagramContext(
+      automation.instagramAccount,
+      `${job.id}:${automation.id}`,
+    );
+  } catch {
+    return;
+  }
+
+  const tapId = job.data.mid ?? job.id ?? `${userId}:${Date.now()}`;
+  const dedupeId = `ask:${tapId}`;
+  const operationId = createHash("sha256")
+    .update(JSON.stringify([automation.instagramAccountId, automation.id, userId, "ask", tapId]))
+    .digest("hex");
+  const logBase = {
+    workspaceId: automation.workspaceId,
+    automationId: automation.id,
+    instagramAccountId: automation.instagramAccountId,
+    commenterId: userId,
+    commenterName,
+    commentText: `(button tap: ${automation.secondButtonLabel ?? "second button"})`,
+    commentId: dedupeId,
+  };
+  const where = {
+    automationId_commentId: { automationId: automation.id, commentId: dedupeId },
+  };
+
+  const usage = await reserveWorkspaceDMSend(automation.workspaceId);
+  if (!usage.allowed) {
+    await prisma.dmLog.upsert({
+      where,
+      create: {
+        ...logBase,
+        status: "SKIPPED_PLAN_LIMIT",
+        errorMessage: `Monthly DM limit reached (${usage.limit})`,
+      },
+      update: { status: "SKIPPED_PLAN_LIMIT" },
+    });
+    return;
+  }
+
+  try {
+    const delivered = await sendPostbackOnce({
+      operationId,
+      send: () =>
+        sendDirectMessage({
+          context: accessToken,
+          instagramAccountId: automation.instagramAccount.instagramId,
+          userId,
+          message: renderMessageWithoutLink({ message: reply, commenterName }) || reply,
+        }),
+    });
+    if (!delivered) {
+      await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
+      return;
+    }
+    await prisma.dmLog.upsert({
+      where,
+      create: { ...logBase, status: "SENT", dmSentAt: new Date() },
+      update: { status: "SENT", dmSentAt: new Date(), errorMessage: null },
+    });
+  } catch (originalError) {
+    const error = classifySendError(originalError);
+    if (isConfirmedSendRejection(error))
+      await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
+    await prisma.dmLog.upsert({
+      where,
+      create: {
+        ...logBase,
         status: "FAILED",
         errorMessage: formatError(error),
         dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),

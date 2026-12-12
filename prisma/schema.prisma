@@ -190,6 +190,11 @@ model Automation {
   openingDmMessage     String?
   openingDmButtonLabel String?
   linkButtonLabel      String?
+  // Optional second button in the link DM (comment trigger only). Tapping it
+  // sends secondButtonReply as a plain DM, e.g. "Looking to hire us" ->
+  // "Tell us the job, the city and the date." Both must be set to show it.
+  secondButtonLabel    String?
+  secondButtonReply    String?
   requireFollow           Boolean @default(false)
   followPromptMessage     String?
   followPromptButtonLabel String?
