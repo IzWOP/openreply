@@ -229,7 +229,7 @@ export async function sendDirectMessageWithLinkButton({
   instagramAccountId: string;
   userId: string;
   text: string;
-  buttons: meta.LinkButton[];
+  buttons: meta.TemplateButton[];
 }) {
   if (context.provider === "META")
     return meta.sendDirectMessageWithLinkButton(

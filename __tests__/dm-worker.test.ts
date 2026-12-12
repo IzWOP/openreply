@@ -1871,6 +1871,35 @@ describe("DM Worker — second button (work or hire)", () => {
     expect(mockSendDirectMessage).not.toHaveBeenCalled();
   });
 
+  it("keeps the hire button on the button-tap reveal path (opening DM campaigns)", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(choiceAutomation);
+    const processor = getProcessor();
+    await processor(createMockPostbackJob());
+    expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Hi commenter_user! Are you looking for work, or looking to hire us?",
+      [
+        { title: "Looking for work", url: "http://localhost:3000/r/apply1" },
+        { title: "Looking to hire us", payload: "ask:auto_789" },
+      ]
+    );
+  });
+
+  it("spells the hire choice out when Meta rejects the button template", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([choiceAutomation]);
+    mockSendPrivateReplyWithLinkButton.mockRejectedValueOnce(
+      new MetaApiError(100, undefined, undefined, "Unsupported message template")
+    );
+    const processor = getProcessor();
+    await processor(createMockJob());
+    expect(mockSendPrivateReply).toHaveBeenCalledTimes(1);
+    expect(String(mockSendPrivateReply.mock.calls[0][3])).toContain(
+      "Looking to hire us: Great! Tell us the job, the city and the date."
+    );
+  });
+
   it("does not send the Apply link when the hire button is tapped", async () => {
     mockPrisma.automation.findFirst.mockResolvedValue(choiceAutomation);
     const processor = getProcessor();

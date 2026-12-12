@@ -193,7 +193,22 @@ export function secondButtonFor(automation: {
   return { title, payload: `ask:${automation.id}` };
 }
 
+/**
+ * Plain-text stand-in for the second button when Meta rejects the button
+ * template: "Hire us / Contratar: Tell us the job, the city and the date."
+ */
+function withSecondChoiceText(
+  text: string,
+  automation: Parameters<typeof secondButtonFor>[0]
+): string {
+  if (!secondButtonFor(automation)) return text;
+  return `${text}\n\n${automation.secondButtonLabel!.trim()}: ${automation.secondButtonReply!.trim()}`;
+}
+
 type RevealAutomation = {
+  id: string;
+  secondButtonLabel?: string | null;
+  secondButtonReply?: string | null;
   dmMessage: string;
   linkButtonLabel: string | null;
   trackedLinks: WorkerTrackedLink[];
@@ -218,7 +233,8 @@ async function sendRevealDirectMessage({
   commenterName: string | null;
   context: string;
 }): Promise<void> {
-  if (automation.trackedLinks.length === 0) {
+  const second = secondButtonFor(automation);
+  if (automation.trackedLinks.length === 0 && !second) {
     await sendDirectMessage({
       context: accessToken,
       instagramAccountId: automation.instagramAccount.instagramId,
@@ -238,10 +254,11 @@ async function sendRevealDirectMessage({
       message: automation.dmMessage,
       commenterName,
     }) || "Here's your link:";
-  const buttons = buildLinkButtons(
-    automation.trackedLinks,
+  const buttons: TemplateButton[] = buildLinkButtons(
+    automation.trackedLinks.slice(0, second ? 2 : 3),
     automation.linkButtonLabel
   );
+  if (second) buttons.push(second);
 
   try {
     await sendDirectMessageWithLinkButton({
@@ -265,11 +282,14 @@ async function sendRevealDirectMessage({
         context: accessToken,
         instagramAccountId: automation.instagramAccount.instagramId,
         userId: userId,
-        message: buildInlineLinkFallback(
-          automation.dmMessage,
-          commenterName,
-          automation.trackedLinks,
-          bodyText
+        message: withSecondChoiceText(
+          buildInlineLinkFallback(
+            automation.dmMessage,
+            commenterName,
+            automation.trackedLinks,
+            bodyText
+          ),
+          automation
         ),
       });
     } catch (fallbackError) {
@@ -747,9 +767,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
             bodyText
           );
           // No buttons in plain text, so spell the second choice out.
-          const fallbackMessage = second
-            ? `${inlineFallback}\n\n${automation.secondButtonReply!.trim()}`
-            : inlineFallback;
+          const fallbackMessage = withSecondChoiceText(inlineFallback, automation);
           try {
             await sendPrivateReply({
               context: accessToken,
