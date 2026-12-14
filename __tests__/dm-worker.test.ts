@@ -1974,4 +1974,17 @@ describe("DM Worker — second button (work or hire)", () => {
     await processor(job);
     expect(mockAlertOnHireReply).toHaveBeenCalledWith(job.data);
   });
+
+  it("checks for a hire reply even when answering the DM throws", async () => {
+    mockPrisma.automation.findMany.mockRejectedValueOnce(new Error("db down"));
+    const processor = getProcessor();
+    const job = {
+      name: "process-message",
+      data: { instagramAccountId: "ig_456", messageId: "mid_s", messageText: "hola", senderId: "u_2" },
+      id: "message_job_s",
+      attemptsMade: 0,
+    };
+    await expect(processor(job)).rejects.toThrow("db down");
+    expect(mockAlertOnHireReply).toHaveBeenCalledWith(job.data);
+  });
 });

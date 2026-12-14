@@ -22,6 +22,10 @@ export type HireAlertKind = "HIRE_TAP" | "HIRE_REPLY" | "REPLY";
 /** How far back a reply still counts as an answer to the Work-or-Hire DM. */
 export const REPLY_WINDOW_DAYS = 7;
 const MAX_TEXT_CHARS = 1000;
+/** A PENDING row younger than this belongs to an attempt that may still be sending. */
+const PENDING_STALE_MS = 2 * 60_000;
+const SEND_TIMEOUT_MS = 8_000;
+const SEND_ATTEMPTS = 3;
 
 export interface HireAlertCampaign {
   id: string;
@@ -185,7 +189,7 @@ export async function sendHireAlert(input: {
       return;
     }
 
-    let row: { id: string; status: string };
+    let row: { id: string; status: string; createdAt?: Date };
     try {
       row = await prisma.leadAlert.create({
         data: {
@@ -200,9 +204,17 @@ export async function sendHireAlert(input: {
       if (!isUniqueViolation(error)) throw error;
       const existing = await prisma.leadAlert.findUnique({
         where: { dedupeKey: input.dedupeKey },
-        select: { id: true, status: true },
+        select: { id: true, status: true, createdAt: true },
       });
       if (!existing || existing.status === "SENT") return;
+      // A fresh PENDING row means another job is sending this alert right now
+      // (two quick messages from one lead): leave it to that job.
+      if (
+        existing.status === "PENDING" &&
+        Date.now() - new Date(existing.createdAt).getTime() < PENDING_STALE_MS
+      ) {
+        return;
+      }
       // An earlier attempt failed or stopped mid-send: retry with the same
       // Idempotency-Key, so Resend never delivers it twice.
       row = existing;
@@ -219,19 +231,33 @@ export async function sendHireAlert(input: {
       text = `TEST. When live, this goes to: ${liveTo}\n\n${text}`;
     }
 
-    let response: { ok: boolean; status: number };
-    try {
-      response = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          "Idempotency-Key": `hire-alert-${row.id}`,
-        },
-        body: JSON.stringify({ from, to, subject, html, text }),
-      });
-    } catch {
-      response = { ok: false, status: 0 };
+    const payload = JSON.stringify({ from, to, subject, html, text });
+    let response: { ok: boolean; status: number } = { ok: false, status: 0 };
+    for (let attempt = 1; attempt <= SEND_ATTEMPTS; attempt++) {
+      try {
+        response = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            "Idempotency-Key": `hire-alert-${row.id}`,
+          },
+          body: payload,
+          signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+        });
+      } catch {
+        response = { ok: false, status: 0 };
+      }
+      const retryable = response.status === 0 || response.status === 429 || response.status >= 500;
+      if (response.ok || !retryable || attempt === SEND_ATTEMPTS) break;
+      await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+    }
+
+    if (response.status === 409) {
+      // Resend saw this Idempotency-Key from another attempt that owns the
+      // send. Not a failure: leave the row for that attempt to mark.
+      console.log(`[Hire alert] ${input.kind} for campaign ${automation.id} already in flight (${row.id})`);
+      return;
     }
 
     if (response.ok) {
@@ -243,8 +269,9 @@ export async function sendHireAlert(input: {
       return;
     }
 
-    await prisma.leadAlert.update({
-      where: { id: row.id },
+    // Never overwrite a SENT row written by a concurrent attempt.
+    await prisma.leadAlert.updateMany({
+      where: { id: row.id, status: { not: "SENT" } },
       data: { status: "FAILED", error: `Resend HTTP ${response.status}` },
     });
     await workerAlert(
@@ -281,6 +308,7 @@ export async function alertOnHireReply(job: {
         status: "SENT",
         createdAt: { gte: since },
         automation: {
+          isActive: true,
           secondButtonLabel: { not: null },
           secondButtonReply: { not: null },
         },

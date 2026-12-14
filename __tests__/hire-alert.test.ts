@@ -6,6 +6,7 @@ const { mockPrisma, mockRecordWorkerAlert, mockFetch } = vi.hoisted(() => ({
       create: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
     dmLog: { findFirst: vi.fn() },
   },
@@ -63,6 +64,7 @@ beforeEach(() => {
   mockFetch.mockResolvedValue({ ok: true, status: 200 });
   mockPrisma.leadAlert.create.mockResolvedValue({ id: "la_1", status: "PENDING" });
   mockPrisma.leadAlert.update.mockResolvedValue({});
+  mockPrisma.leadAlert.updateMany.mockResolvedValue({ count: 1 });
 });
 
 afterEach(() => {
@@ -144,7 +146,7 @@ describe("sendHireAlert", () => {
   it("retries a failed alert with the same idempotency key", async () => {
     setLive();
     mockPrisma.leadAlert.create.mockRejectedValue(Object.assign(new Error("dup"), { code: "P2002" }));
-    mockPrisma.leadAlert.findUnique.mockResolvedValue({ id: "la_1", status: "FAILED" });
+    mockPrisma.leadAlert.findUnique.mockResolvedValue({ id: "la_1", status: "FAILED", createdAt: new Date() });
     await sendHireAlert(tap);
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockFetch.mock.calls[0][1].headers["Idempotency-Key"]).toBe("hire-alert-la_1");
@@ -165,15 +167,73 @@ describe("sendHireAlert", () => {
     expect(mockRecordWorkerAlert).toHaveBeenCalled();
   });
 
-  it("never throws when Resend fails; marks the row FAILED and raises a worker alert", async () => {
+  it("never throws when Resend keeps failing; tries 3 times, marks FAILED without overwriting SENT", async () => {
     setLive();
     mockFetch.mockResolvedValue({ ok: false, status: 500 });
     await expect(sendHireAlert(tap)).resolves.toBeUndefined();
-    expect(mockPrisma.leadAlert.update).toHaveBeenCalledWith({
-      where: { id: "la_1" },
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(mockPrisma.leadAlert.updateMany).toHaveBeenCalledWith({
+      where: { id: "la_1", status: { not: "SENT" } },
       data: expect.objectContaining({ status: "FAILED" }),
     });
     expect(mockRecordWorkerAlert).toHaveBeenCalled();
+  });
+
+  it("retries a 429 and succeeds, with the same key and body each time", async () => {
+    setLive();
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 429 }).mockResolvedValueOnce({ ok: true, status: 200 });
+    await sendHireAlert(tap);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch.mock.calls[0][1].headers["Idempotency-Key"]).toBe(mockFetch.mock.calls[1][1].headers["Idempotency-Key"]);
+    expect(mockFetch.mock.calls[0][1].body).toBe(mockFetch.mock.calls[1][1].body);
+    expect(mockPrisma.leadAlert.update).toHaveBeenCalledWith({
+      where: { id: "la_1" },
+      data: expect.objectContaining({ status: "SENT" }),
+    });
+  });
+
+  it("does not retry or mark FAILED on a 400", async () => {
+    setLive();
+    mockFetch.mockResolvedValue({ ok: false, status: 400 });
+    await sendHireAlert(tap);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.leadAlert.updateMany).toHaveBeenCalled();
+  });
+
+  it("treats a 409 (another attempt owns this key) as no failure", async () => {
+    setLive();
+    mockFetch.mockResolvedValue({ ok: false, status: 409 });
+    await sendHireAlert(tap);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.leadAlert.updateMany).not.toHaveBeenCalled();
+    expect(mockPrisma.leadAlert.update).not.toHaveBeenCalled();
+    expect(mockRecordWorkerAlert).not.toHaveBeenCalled();
+  });
+
+  it("leaves a fresh PENDING row to the attempt that owns it", async () => {
+    setLive();
+    mockPrisma.leadAlert.create.mockRejectedValue(Object.assign(new Error("dup"), { code: "P2002" }));
+    mockPrisma.leadAlert.findUnique.mockResolvedValue({ id: "la_1", status: "PENDING", createdAt: new Date() });
+    await sendHireAlert(tap);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("retries a stale PENDING row (the sender died mid-send)", async () => {
+    setLive();
+    mockPrisma.leadAlert.create.mockRejectedValue(Object.assign(new Error("dup"), { code: "P2002" }));
+    mockPrisma.leadAlert.findUnique.mockResolvedValue({
+      id: "la_1",
+      status: "PENDING",
+      createdAt: new Date(Date.now() - 10 * 60_000),
+    });
+    await sendHireAlert(tap);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts a time limit on the Resend call", async () => {
+    setLive();
+    await sendHireAlert(tap);
+    expect(mockFetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
   });
 
   it("never throws when the database fails", async () => {
@@ -245,6 +305,7 @@ describe("alertOnHireReply", () => {
           commenterId: "u_1",
           status: "SENT",
           instagramAccount: { instagramId: "ig_1" },
+          automation: expect.objectContaining({ isActive: true }),
         }),
       })
     );

@@ -1448,11 +1448,18 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  * Dedup is per inbound message id, so each message triggers at most one reply.
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
-  const { instagramAccountId, messageId, messageText, senderId } = job.data;
+  try {
+    await answerMessage(job);
+  } finally {
+    // Hire alerts look at every inbound DM, not only DM-trigger campaigns:
+    // Work-or-Hire campaigns keep the DM trigger off. Runs after any reply so
+    // the person is answered first. Never throws.
+    await alertOnHireReply(job.data);
+  }
+}
 
-  // Hire alerts look at every inbound DM, before the DM-trigger filter below:
-  // Work-or-Hire campaigns keep the DM trigger off. Never throws.
-  await alertOnHireReply(job.data);
+async function answerMessage(job: Job<ProcessMessageJob>): Promise<void> {
+  const { instagramAccountId, messageId, messageText, senderId } = job.data;
 
   const automations = await prisma.automation.findMany({
     where: {
