@@ -45,6 +45,7 @@ import {
   reserveWorkspaceDMSend,
 } from "@/lib/billing/usage";
 import { recordWorkerAlert } from "@/lib/ops/worker-health";
+import { alertOnHireReply, sendHireAlert } from "@/lib/alerts/hire-alert";
 import {
   buildTrackedUrl,
   renderMessageWithTracking,
@@ -1289,88 +1290,101 @@ async function processAskPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     select: { commenterName: true },
   });
   const commenterName = priorLog?.commenterName ?? null;
-
-  let accessToken: InstagramContext;
-  try {
-    accessToken = await createInstagramContext(
-      automation.instagramAccount,
-      `${job.id}:${automation.id}`,
-    );
-  } catch {
-    return;
-  }
-
   const tapId = job.data.mid ?? job.id ?? `${userId}:${Date.now()}`;
-  const dedupeId = `ask:${tapId}`;
-  const operationId = createHash("sha256")
-    .update(JSON.stringify([automation.instagramAccountId, automation.id, userId, "ask", tapId]))
-    .digest("hex");
-  const logBase = {
-    workspaceId: automation.workspaceId,
-    automationId: automation.id,
-    instagramAccountId: automation.instagramAccountId,
-    commenterId: userId,
-    commenterName,
-    commentText: `(button tap: ${automation.secondButtonLabel ?? "second button"})`,
-    commentId: dedupeId,
-  };
-  const where = {
-    automationId_commentId: { automationId: automation.id, commentId: dedupeId },
-  };
-
-  const usage = await reserveWorkspaceDMSend(automation.workspaceId);
-  if (!usage.allowed) {
-    await prisma.dmLog.upsert({
-      where,
-      create: {
-        ...logBase,
-        status: "SKIPPED_PLAN_LIMIT",
-        errorMessage: `Monthly DM limit reached (${usage.limit})`,
-      },
-      update: { status: "SKIPPED_PLAN_LIMIT" },
-    });
-    return;
-  }
 
   try {
-    const delivered = await sendPostbackOnce({
-      operationId,
-      send: () =>
-        sendDirectMessage({
-          context: accessToken,
-          instagramAccountId: automation.instagramAccount.instagramId,
-          userId,
-          message: renderMessageWithoutLink({ message: reply, commenterName }) || reply,
-        }),
-    });
-    if (!delivered) {
-      await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
+    let accessToken: InstagramContext;
+    try {
+      accessToken = await createInstagramContext(
+        automation.instagramAccount,
+        `${job.id}:${automation.id}`,
+      );
+    } catch {
       return;
     }
-    await prisma.dmLog.upsert({
-      where,
-      create: { ...logBase, status: "SENT", dmSentAt: new Date() },
-      update: { status: "SENT", dmSentAt: new Date(), errorMessage: null },
+
+    const dedupeId = `ask:${tapId}`;
+    const operationId = createHash("sha256")
+      .update(JSON.stringify([automation.instagramAccountId, automation.id, userId, "ask", tapId]))
+      .digest("hex");
+    const logBase = {
+      workspaceId: automation.workspaceId,
+      automationId: automation.id,
+      instagramAccountId: automation.instagramAccountId,
+      commenterId: userId,
+      commenterName,
+      commentText: `(button tap: ${automation.secondButtonLabel ?? "second button"})`,
+      commentId: dedupeId,
+    };
+    const where = {
+      automationId_commentId: { automationId: automation.id, commentId: dedupeId },
+    };
+
+    const usage = await reserveWorkspaceDMSend(automation.workspaceId);
+    if (!usage.allowed) {
+      await prisma.dmLog.upsert({
+        where,
+        create: {
+          ...logBase,
+          status: "SKIPPED_PLAN_LIMIT",
+          errorMessage: `Monthly DM limit reached (${usage.limit})`,
+        },
+        update: { status: "SKIPPED_PLAN_LIMIT" },
+      });
+      return;
+    }
+
+    try {
+      const delivered = await sendPostbackOnce({
+        operationId,
+        send: () =>
+          sendDirectMessage({
+            context: accessToken,
+            instagramAccountId: automation.instagramAccount.instagramId,
+            userId,
+            message: renderMessageWithoutLink({ message: reply, commenterName }) || reply,
+          }),
+      });
+      if (!delivered) {
+        await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
+        return;
+      }
+      await prisma.dmLog.upsert({
+        where,
+        create: { ...logBase, status: "SENT", dmSentAt: new Date() },
+        update: { status: "SENT", dmSentAt: new Date(), errorMessage: null },
+      });
+    } catch (originalError) {
+      const error = classifySendError(originalError);
+      if (isConfirmedSendRejection(error))
+        await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
+      await prisma.dmLog.upsert({
+        where,
+        create: {
+          ...logBase,
+          status: "FAILED",
+          errorMessage: formatError(error),
+          dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
+        },
+        update: {
+          status: "FAILED",
+          errorMessage: formatError(error),
+          dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
+        },
+      });
+      throw error;
+    }
+  } finally {
+    // Tell the business about the hire request, whatever happened to the
+    // reply. Runs after the reply so the person is answered first; never
+    // throws, and the tap id makes job retries send it only once.
+    await sendHireAlert({
+      automation,
+      userId,
+      username: commenterName,
+      kind: "HIRE_TAP",
+      dedupeKey: `tap:${automation.id}:${tapId}`,
     });
-  } catch (originalError) {
-    const error = classifySendError(originalError);
-    if (isConfirmedSendRejection(error))
-      await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
-    await prisma.dmLog.upsert({
-      where,
-      create: {
-        ...logBase,
-        status: "FAILED",
-        errorMessage: formatError(error),
-        dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
-      },
-      update: {
-        status: "FAILED",
-        errorMessage: formatError(error),
-        dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
-      },
-    });
-    throw error;
   }
 }
 
@@ -1435,6 +1449,10 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const { instagramAccountId, messageId, messageText, senderId } = job.data;
+
+  // Hire alerts look at every inbound DM, before the DM-trigger filter below:
+  // Work-or-Hire campaigns keep the DM trigger off. Never throws.
+  await alertOnHireReply(job.data);
 
   const automations = await prisma.automation.findMany({
     where: {

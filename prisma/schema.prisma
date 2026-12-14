@@ -195,6 +195,9 @@ model Automation {
   // "Tell us the job, the city and the date." Both must be set to show it.
   secondButtonLabel    String?
   secondButtonReply    String?
+  // Who is emailed when someone taps the second button ("Hire us") and when
+  // they then type a reply. Empty falls back to HIRE_ALERT_FALLBACK_EMAIL.
+  hireAlertEmails      String[] @default([])
   requireFollow           Boolean @default(false)
   followPromptMessage     String?
   followPromptButtonLabel String?
@@ -321,6 +324,24 @@ model LinkClick {
   @@index([trackedLinkId])
   @@index([createdAt])
   @@index([workspaceId, createdAt])
+}
+
+// One row per hire-alert email: a tap on a campaign's second button, or the
+// person's first typed reply after a Work-or-Hire DM. dedupeKey makes each
+// alert send at most once across job retries. No message text is stored.
+model LeadAlert {
+  id                 String    @id @default(cuid())
+  automationId       String
+  instagramAccountId String
+  userId             String
+  kind               String
+  dedupeKey          String    @unique
+  status             String    @default("PENDING")
+  error              String?
+  sentAt             DateTime?
+  createdAt          DateTime  @default(now())
+
+  @@index([automationId])
 }
 
 model WebhookEvent {

@@ -38,6 +38,7 @@ const createAutomationSchema = z
     linkButtonLabel: z.string().max(20).optional().nullable(),
     secondButtonLabel: z.string().max(20).optional().nullable(),
     secondButtonReply: z.string().max(1000).optional().nullable(),
+    hireAlertEmails: z.array(z.string().trim().email().max(254)).max(5).optional(),
     requireFollow: z.boolean().optional().default(false),
     followPromptMessage: z.string().max(1000).optional().nullable(),
     followPromptButtonLabel: z.string().max(20).optional().nullable(),
@@ -103,6 +104,7 @@ const updateAutomationSchema = z.object({
   linkButtonLabel: z.string().max(20).optional().nullable(),
   secondButtonLabel: z.string().max(20).optional().nullable(),
   secondButtonReply: z.string().max(1000).optional().nullable(),
+  hireAlertEmails: z.array(z.string().trim().email().max(254)).max(5).optional(),
   requireFollow: z.boolean().optional(),
   followPromptMessage: z.string().max(1000).optional().nullable(),
   followPromptButtonLabel: z.string().max(20).optional().nullable(),
@@ -393,6 +395,7 @@ export async function POST(request: NextRequest) {
       linkButtonLabel: parsed.data.linkButtonLabel || null,
       secondButtonLabel: parsed.data.secondButtonLabel?.trim() || null,
       secondButtonReply: parsed.data.secondButtonReply?.trim() || null,
+      hireAlertEmails: parsed.data.hireAlertEmails ?? [],
       requireFollow: parsed.data.requireFollow,
       followPromptMessage: parsed.data.requireFollow
         ? parsed.data.followPromptMessage || null

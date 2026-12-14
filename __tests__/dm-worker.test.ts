@@ -16,6 +16,8 @@ const {
   mockQueueAdd,
   mockReserveWorkspaceDMSend,
   mockReleaseWorkspaceDMReservation,
+  mockSendHireAlert,
+  mockAlertOnHireReply,
 } = vi.hoisted(() => ({
   mockPrisma: {
     zernioConnection: { findUnique: vi.fn() },
@@ -53,6 +55,13 @@ const {
   mockQueueAdd: vi.fn(),
   mockReserveWorkspaceDMSend: vi.fn(),
   mockReleaseWorkspaceDMReservation: vi.fn(),
+  mockSendHireAlert: vi.fn(),
+  mockAlertOnHireReply: vi.fn(),
+}));
+
+vi.mock("@/lib/alerts/hire-alert", () => ({
+  sendHireAlert: mockSendHireAlert,
+  alertOnHireReply: mockAlertOnHireReply,
 }));
 
 vi.mock("@/lib/db/client", () => ({
@@ -871,7 +880,7 @@ describe("DM Worker — Full Pipeline", () => {
       ...mockAutomation,
       trackedLinks: [],
     });
-    mockSendDirectMessage.mockRejectedValue(new Error("boom"));
+    mockSendDirectMessage.mockRejectedValueOnce(new Error("boom"));
 
     const processor = getProcessor();
     await expect(
@@ -1907,5 +1916,62 @@ describe("DM Worker — second button (work or hire)", () => {
     for (const call of mockSendDirectMessage.mock.calls) {
       expect(String(call[3])).not.toContain("/r/apply1");
     }
+  });
+
+  it("emails a hire alert once per tap, after the reply is sent", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(choiceAutomation);
+    mockPrisma.dmLog.findFirst.mockResolvedValue({ commenterName: "maria_h" });
+    const order: string[] = [];
+    mockSendDirectMessage.mockImplementationOnce(async () => {
+      order.push("reply");
+      return { message_id: "m" };
+    });
+    mockSendHireAlert.mockImplementationOnce(async () => {
+      order.push("alert");
+    });
+    const processor = getProcessor();
+    await processor(createMockPostbackJob({ instagramAccountId: "ig_456", userId: "u_1", payload: "ask:auto_789", mid: "mid_7" }));
+
+    expect(mockSendHireAlert).toHaveBeenCalledTimes(1);
+    expect(mockSendHireAlert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        automation: choiceAutomation,
+        userId: "u_1",
+        username: "maria_h",
+        kind: "HIRE_TAP",
+        dedupeKey: "tap:auto_789:mid_7",
+      })
+    );
+    expect(order).toEqual(["reply", "alert"]);
+  });
+
+  it("still emails the hire alert when the reply fails", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(choiceAutomation);
+    mockSendDirectMessage.mockRejectedValueOnce(new Error("boom"));
+    const processor = getProcessor();
+    await expect(
+      processor(createMockPostbackJob({ instagramAccountId: "ig_456", userId: "u_1", payload: "ask:auto_789", mid: "mid_8" }))
+    ).rejects.toThrow();
+    expect(mockSendHireAlert).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: "tap:auto_789:mid_8" }));
+  });
+
+  it("does not alert for a tap on another account's campaign", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(choiceAutomation);
+    const processor = getProcessor();
+    await processor(createMockPostbackJob({ instagramAccountId: "ig_other", userId: "u", payload: "ask:auto_789", mid: "m3" }));
+    expect(mockSendHireAlert).not.toHaveBeenCalled();
+  });
+
+  it("checks every inbound DM for a hire reply, even with no DM-trigger campaign", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    const processor = getProcessor();
+    const job = {
+      name: "process-message",
+      data: { instagramAccountId: "ig_456", messageId: "mid_r", messageText: "Final clean in Katy", senderId: "u_1" },
+      id: "message_job_r",
+      attemptsMade: 0,
+    };
+    await processor(job);
+    expect(mockAlertOnHireReply).toHaveBeenCalledWith(job.data);
   });
 });
