@@ -2180,6 +2180,14 @@ describe("DM Worker — automatic answer to a typed message", () => {
     expect(sentTexts()).toEqual(["Thanks maria_h! We got your message."]);
   });
 
+  it("never asks for the phone after it was given, even with nothing to say at that moment", async () => {
+    latestIs({ ...tapLog, automation: { ...automation, phoneThanksMessage: null, typedReplyMessage: null } });
+    const processor = getProcessor();
+    await processor(job({ messageText: "713-555-0100" }));
+    await processor(job({ messageId: "mid_y", messageText: "It is 2,400 sq ft" }));
+    expect(sentTexts()).toEqual([]);
+  });
+
   it("gives the reserved send back when the line was already sent", async () => {
     const processor = getProcessor();
     await processor(job());

@@ -1500,6 +1500,13 @@ async function sendTypedReply(job: Job<ProcessMessageJob>): Promise<void> {
     const { automation } = latest;
     const afterHireTap = latest.commentId.startsWith("ask:");
     const hasPhone = findUsPhone(messageText) !== null;
+    const claimId = (line: string) => `typed:${latest.id}:${line}`;
+    if (afterHireTap && hasPhone) {
+      // We have the number now: use up the question so it is never asked.
+      await prisma.postbackDelivery
+        .create({ data: { id: claimId("ask_phone") } })
+        .catch(() => undefined);
+    }
     const reply = pickTypedReply(automation, {
       afterHireTap,
       hasPhone,
@@ -1523,13 +1530,6 @@ async function sendTypedReply(job: Job<ProcessMessageJob>): Promise<void> {
       return;
     }
 
-    const claimId = (line: string) => `typed:${latest.id}:${line}`;
-    if (afterHireTap && hasPhone) {
-      // We have the number now: use up the question so it is never asked.
-      await prisma.postbackDelivery
-        .create({ data: { id: claimId("ask_phone") } })
-        .catch(() => undefined);
-    }
     let delivered = false;
     try {
       delivered = await sendPostbackOnce({
