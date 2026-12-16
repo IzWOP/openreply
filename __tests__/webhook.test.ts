@@ -409,15 +409,27 @@ describe("parseMessageEvents", () => {
     ).toHaveLength(0);
   });
 
-  it("should ignore attachment-only messages with no text", () => {
+  it.each(["image", "video", "audio", "file"])("passes on a %s sent with no text, marked as media", (type) => {
     const payload = messagingPayload([
       {
         sender: { id: "user_999" },
         recipient: { id: "ig_456" },
-        message: { mid: "mid_abc", attachments: [{ type: "image" }] },
+        message: { mid: "mid_abc", attachments: [{ type }] },
       },
     ]);
+    expect(parseMessageEvents(payload)).toEqual([
+      { instagramAccountId: "ig_456", messageId: "mid_abc", messageText: "", senderId: "user_999", hasMedia: true },
+    ]);
+  });
 
+  it("ignores shares and story mentions with no text", () => {
+    const payload = messagingPayload([
+      {
+        sender: { id: "user_999" },
+        recipient: { id: "ig_456" },
+        message: { mid: "mid_abc", attachments: [{ type: "story_mention" }, { type: "share" }] },
+      },
+    ]);
     expect(parseMessageEvents(payload)).toHaveLength(0);
   });
 

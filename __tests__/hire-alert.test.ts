@@ -299,10 +299,10 @@ describe("buildHireAlertEmail", () => {
     expect(email.text).not.toContain("They may want a job with you");
   });
 
-  it("tells the reader that only the first 3 messages are emailed", () => {
+  it("tells the reader that only the first few messages are emailed", () => {
     const email = buildHireAlertEmail({ automation, username: "maria_h", kind: "REPLY", messageText: "hola" });
-    expect(email.text).toContain("We email you only their first 3 messages.");
-    expect(email.text).toContain("Solo te mandamos por correo sus primeros 3 mensajes.");
+    expect(email.text).toContain("We email you only their first few messages.");
+    expect(email.text).toContain("Solo te mandamos por correo sus primeros mensajes.");
   });
 });
 
@@ -348,7 +348,7 @@ describe("alertOnHireReply", () => {
     });
   });
 
-  it("covers chat-reply campaigns and any campaign with alert emails set (two-link campaigns)", async () => {
+  it("covers chat-reply campaigns, and any campaign with alert emails or a scripted answer set", async () => {
     setLive();
     mockPrisma.dmLog.findFirst.mockResolvedValue(null);
     await alertOnHireReply(job);
@@ -357,6 +357,8 @@ describe("alertOnHireReply", () => {
       OR: [
         { secondButtonLabel: { not: null }, secondButtonReply: { not: null } },
         { hireAlertEmails: { isEmpty: false } },
+        { typedReplyMessage: { not: null } },
+        { askPhoneMessage: { not: null } },
       ],
     });
   });
@@ -379,6 +381,29 @@ describe("alertOnHireReply", () => {
     await alertOnHireReply(job);
     expect(mockPrisma.leadAlert.create).not.toHaveBeenCalled();
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("still emails a phone number after 3 messages: it is the part the business needs most", async () => {
+    setLive();
+    mockPrisma.dmLog.findFirst.mockResolvedValue(loggedDm);
+    mockPrisma.leadAlert.count.mockResolvedValue(3);
+    await alertOnHireReply({ ...job, messageText: "713-555-0100" });
+    expect(sentBody().text).toContain("713-555-0100");
+  });
+
+  it("stops even phone numbers after 6 emails", async () => {
+    setLive();
+    mockPrisma.dmLog.findFirst.mockResolvedValue(loggedDm);
+    mockPrisma.leadAlert.count.mockResolvedValue(6);
+    await alertOnHireReply({ ...job, messageText: "713-555-0100" });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("says so when the person sent a photo, video or voice note with no words", async () => {
+    setLive();
+    mockPrisma.dmLog.findFirst.mockResolvedValue(loggedDm);
+    await alertOnHireReply({ ...job, messageText: "", hasMedia: true });
+    expect(sentBody().text).toContain("(They sent a photo, a video or a voice note. / Mandó una foto, un video o un audio.)");
   });
 
   it("counts this person's other emailed messages since our DM, leaving out failed emails", async () => {

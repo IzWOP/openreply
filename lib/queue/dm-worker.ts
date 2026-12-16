@@ -46,6 +46,7 @@ import {
 } from "@/lib/billing/usage";
 import { recordWorkerAlert } from "@/lib/ops/worker-health";
 import { alertOnHireReply, sendHireAlert } from "@/lib/alerts/hire-alert";
+import { findUsPhone, pickTypedReply } from "@/lib/bot/typed-reply";
 import {
   buildTrackedUrl,
   renderMessageWithTracking,
@@ -1451,12 +1452,112 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   try {
-    await answerMessage(job);
+    // A photo or voice note has no words for a keyword campaign to match.
+    if (job.data.messageText) await answerMessage(job);
+    await sendTypedReply(job);
   } finally {
     // Hire alerts look at every inbound DM, not only DM-trigger campaigns:
     // Work-or-Hire campaigns keep the DM trigger off. Runs after any reply so
     // the person is answered first. Never throws.
     await alertOnHireReply(job.data);
+  }
+}
+
+/** How far back a typed message still counts as an answer to our DM. */
+const TYPED_REPLY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Answer someone who types (or sends a photo) after a campaign's DM, so they are
+ * not left on read. Scripted lines only, see lib/bot/typed-reply.ts. Each line is
+ * claimed before it is sent, so a burst of quick messages gets one answer.
+ * Best-effort: a failed answer never fails the job, because the email to the
+ * business still has to go out, and a late retry would arrive out of place.
+ */
+async function sendTypedReply(job: Job<ProcessMessageJob>): Promise<void> {
+  const { instagramAccountId, messageId, messageText, senderId } = job.data;
+  try {
+    // The newest DM from any campaign: if they moved on to another post since,
+    // the old campaign's question would make no sense here.
+    const latest = await prisma.dmLog.findFirst({
+      where: {
+        ...connectionScope(job.data),
+        instagramAccount: { instagramId: instagramAccountId },
+        commenterId: senderId,
+        status: "SENT",
+        createdAt: { gte: new Date(Date.now() - TYPED_REPLY_WINDOW_MS) },
+        NOT: { commentId: { startsWith: "dm:" } },
+      },
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        commentId: true,
+        commenterName: true,
+        automation: { include: { instagramAccount: true } },
+      },
+    });
+    if (!latest?.automation.isActive) return;
+
+    const { automation } = latest;
+    const afterHireTap = latest.commentId.startsWith("ask:");
+    const hasPhone = findUsPhone(messageText) !== null;
+    const reply = pickTypedReply(automation, {
+      afterHireTap,
+      hasPhone,
+    });
+    if (!reply || !hasInstagramCredentials(automation.instagramAccount)) return;
+
+    // A keyword campaign on the same account already answered this message.
+    const answered = await prisma.dmLog.findFirst({
+      where: { commentId: `dm:${messageId}`, commenterId: senderId },
+      select: { id: true },
+    });
+    if (answered) return;
+
+    const context = await createInstagramContext(
+      automation.instagramAccount,
+      `${job.id}:${automation.id}`
+    );
+    const usage = await reserveWorkspaceDMSend(automation.workspaceId);
+    if (!usage.allowed) {
+      console.log(`[Typed reply] not sent for campaign ${automation.id}: monthly DM limit reached`);
+      return;
+    }
+
+    const claimId = (line: string) => `typed:${latest.id}:${line}`;
+    if (afterHireTap && hasPhone) {
+      // We have the number now: use up the question so it is never asked.
+      await prisma.postbackDelivery
+        .create({ data: { id: claimId("ask_phone") } })
+        .catch(() => undefined);
+    }
+    let delivered = false;
+    try {
+      delivered = await sendPostbackOnce({
+        operationId: claimId(reply.line),
+        send: () =>
+          sendDirectMessage({
+            context,
+            instagramAccountId,
+            userId: senderId,
+            message: renderMessageWithoutLink({
+              message: reply.text,
+              commenterName: latest.commenterName,
+            }),
+          }),
+      });
+    } catch (error) {
+      if (isConfirmedSendRejection(error)) {
+        await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
+      }
+      throw error;
+    }
+    if (!delivered) {
+      await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
+      return;
+    }
+    console.log(`[Typed reply] ${reply.line} sent for campaign ${automation.id}`);
+  } catch (error) {
+    console.log("[Typed reply] not sent:", formatError(error));
   }
 }
 

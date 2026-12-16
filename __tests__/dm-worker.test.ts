@@ -2069,3 +2069,146 @@ describe("DM Worker — second button (work or hire)", () => {
     expect(mockAlertOnHireReply).toHaveBeenCalledWith(job.data);
   });
 });
+
+describe("DM Worker — automatic answer to a typed message", () => {
+  const account = { ...mockAutomation.instagramAccount };
+  const automation = {
+    ...mockAutomation,
+    instagramAccount: account,
+    typedReplyMessage: "Thanks {username}! We got your message.",
+    askPhoneMessage: "Thanks! What is your phone number?",
+    phoneThanksMessage: "Perfect. We have your number.",
+  };
+  const tapLog = { id: "log_tap", commentId: "ask:mid_1", commenterName: "maria_h", automation };
+  const job = (data: Record<string, unknown> = {}) => ({
+    name: "process-message",
+    data: { instagramAccountId: "ig_456", messageId: "mid_t", messageText: "Final clean in Katy, Friday", senderId: "u_1", ...data },
+    id: "message_job_t",
+    attemptsMade: 0,
+  });
+  let claims: Set<string>;
+  // The worker also asks whether a keyword campaign answered (commentId "dm:..."); by default none did.
+  const latestIs = (log: unknown) =>
+    mockPrisma.dmLog.findFirst.mockImplementation(async (args: { where: { commentId?: string } }) =>
+      args.where.commentId ? null : log
+    );
+
+  beforeEach(() => {
+    claims = new Set();
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    mockPrisma.dmLog.findUnique.mockResolvedValue(null);
+    latestIs(tapLog);
+    mockPrisma.postbackDelivery.create.mockImplementation(async ({ data }: { data: { id: string } }) => {
+      if (claims.has(data.id)) throw Object.assign(new Error("dup"), { code: "P2002" });
+      claims.add(data.id);
+      return data;
+    });
+  });
+
+  const sentTexts = () => mockSendDirectMessage.mock.calls.map((c) => c[3]);
+
+  it("asks for the phone number after a hire tap, then confirms it", async () => {
+    const processor = getProcessor();
+    await processor(job());
+    await processor(job({ messageId: "mid_u", messageText: "713-555-0100" }));
+    expect(sentTexts()).toEqual(["Thanks! What is your phone number?", "Perfect. We have your number."]);
+  });
+
+  it("answers a burst of quick messages only once", async () => {
+    const processor = getProcessor();
+    await Promise.all([
+      processor(job({ messageId: "a", messageText: "Final clean" })),
+      processor(job({ messageId: "b", messageText: "in Katy" })),
+      processor(job({ messageId: "c", messageText: "Friday" })),
+    ]);
+    expect(sentTexts()).toEqual(["Thanks! What is your phone number?"]);
+  });
+
+  it("does not ask for the phone later when the first message already had it", async () => {
+    const processor = getProcessor();
+    await processor(job({ messageText: "Final clean, call 713-555-0100" }));
+    await processor(job({ messageId: "mid_v", messageText: "It is 2,400 sq ft" }));
+    expect(sentTexts()).toEqual(["Perfect. We have your number."]);
+  });
+
+  it("answers a photo with no words, and does not run keyword campaigns on it", async () => {
+    const processor = getProcessor();
+    await processor(job({ messageText: "", hasMedia: true }));
+    expect(sentTexts()).toEqual(["Thanks! What is your phone number?"]);
+    expect(mockPrisma.automation.findMany).not.toHaveBeenCalled();
+  });
+
+  it("sends the plain thanks, with the name, to someone who never tapped Hire us", async () => {
+    latestIs({ ...tapLog, id: "log_c", commentId: "1789" });
+    const processor = getProcessor();
+    await processor(job());
+    expect(sentTexts()).toEqual(["Thanks maria_h! We got your message."]);
+  });
+
+  it("looks at the newest DM from any campaign on this account in the last 7 days", async () => {
+    latestIs(null);
+    const processor = getProcessor();
+    await processor(job());
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    const { where, orderBy } = mockPrisma.dmLog.findFirst.mock.calls[0][0];
+    expect(orderBy).toEqual({ createdAt: "desc" });
+    expect(where).toEqual({
+      commenterId: "u_1",
+      status: "SENT",
+      instagramAccount: { instagramId: "ig_456" },
+      createdAt: { gte: expect.any(Date) },
+      NOT: { commentId: { startsWith: "dm:" } },
+    });
+    expect((Date.now() - (where.createdAt.gte as Date).getTime()) / 86_400_000).toBeCloseTo(7, 1);
+  });
+
+  it.each([
+    ["has no scripted answers (they moved on to another post)", { typedReplyMessage: null, askPhoneMessage: null, phoneThanksMessage: null }],
+    ["is switched off", { isActive: false }],
+  ])("stays quiet when the newest DM's campaign %s", async (_name, changes) => {
+    latestIs({ ...tapLog, automation: { ...automation, ...changes } });
+    const processor = getProcessor();
+    await processor(job());
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+  });
+
+  it("never asks for the phone after it was given, even with no phone thank-you set", async () => {
+    latestIs({ ...tapLog, automation: { ...automation, phoneThanksMessage: null } });
+    const processor = getProcessor();
+    await processor(job({ messageText: "713-555-0100" }));
+    await processor(job({ messageId: "mid_w", messageText: "It is 2,400 sq ft" }));
+    expect(sentTexts()).toEqual(["Thanks maria_h! We got your message."]);
+  });
+
+  it("gives the reserved send back when the line was already sent", async () => {
+    const processor = getProcessor();
+    await processor(job());
+    expect(mockReleaseWorkspaceDMReservation).not.toHaveBeenCalled();
+    await processor(job({ messageId: "mid_x", messageText: "Friday" }));
+    expect(mockReleaseWorkspaceDMReservation).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays quiet when a keyword campaign already answered this message", async () => {
+    mockPrisma.dmLog.findFirst.mockImplementation(async (args: { where: { commentId?: string } }) =>
+      args.where.commentId === "dm:mid_t" ? { id: "log_kw" } : tapLog
+    );
+    const processor = getProcessor();
+    await processor(job());
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+  });
+
+  it("still sends the alert, and does not fail the job, when the answer cannot be sent", async () => {
+    mockSendDirectMessage.mockRejectedValueOnce(new MetaApiError(10, undefined, undefined, "outside of allowed window"));
+    const processor = getProcessor();
+    await expect(processor(job())).resolves.toBeUndefined();
+    expect(mockAlertOnHireReply).toHaveBeenCalled();
+  });
+
+  it("sends nothing when the workspace is over its monthly limit, and can still answer later", async () => {
+    mockReserveWorkspaceDMSend.mockResolvedValueOnce({ allowed: false, limit: 10 });
+    const processor = getProcessor();
+    await processor(job());
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(claims.size).toBe(0);
+  });
+});

@@ -75,6 +75,8 @@ export interface ProcessMessageJob {
   messageId: string;
   messageText: string;
   senderId: string;
+  /** A photo, video, voice note or file. messageText may then be empty. */
+  hasMedia?: boolean;
 }
 
 export type DmQueueJob =

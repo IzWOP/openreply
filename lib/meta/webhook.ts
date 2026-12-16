@@ -92,6 +92,7 @@ export interface WebhookMessageEvent {
   messageId: string;
   messageText: string;
   senderId: string;
+  hasMedia?: boolean;
 }
 
 export interface WebhookPostbackEvent {
@@ -194,15 +195,19 @@ export function parsePostbackEvents(
   return events;
 }
 
+/** Attachments a person makes and sends, as opposed to shares and story mentions. */
+const MEDIA_TYPES = new Set(["image", "video", "audio", "file"]);
+
 /**
  * Parse inbound Instagram DMs out of a webhook payload. These drive the
  * keyword-triggered autoreply: a user messages the account, and a campaign
  * with `dmTriggerEnabled` whose keywords match the text replies to them.
  *
  * Echoes (messages the account itself sent, including our own autoreplies),
- * deletions, and attachment-only messages with no text are dropped here so
+ * deletions, and shares or story mentions with no text are dropped here so
  * the worker never sees them — an echo would otherwise let an autoreply
- * containing its own keyword trigger itself.
+ * containing its own keyword trigger itself. A photo, video, voice note or file
+ * is passed on with hasMedia set, even with no text.
  */
 export function parseMessageEvents(
   payload: WebhookPayload
@@ -219,12 +224,15 @@ export function parseMessageEvents(
         continue;
       }
 
-      const text = message.text?.trim();
+      const text = message.text?.trim() ?? "";
+      const hasMedia = (message.attachments ?? []).some((attachment) =>
+        MEDIA_TYPES.has(attachment.type ?? "")
+      );
       const messageId = message.mid;
       const senderId = messaging.sender?.id;
       const accountId = entry.id ?? messaging.recipient?.id;
 
-      if (!text || !messageId || !senderId || !accountId) continue;
+      if ((!text && !hasMedia) || !messageId || !senderId || !accountId) continue;
       // Ignore anything the connected account sent to itself.
       if (senderId === accountId) continue;
 
@@ -233,6 +241,7 @@ export function parseMessageEvents(
         messageId,
         messageText: text,
         senderId,
+        ...(hasMedia ? { hasMedia: true } : {}),
       });
     }
   }

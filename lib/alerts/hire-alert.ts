@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db/client";
 import { recordWorkerAlert } from "@/lib/ops/worker-health";
+import { findUsPhone } from "@/lib/bot/typed-reply";
 
 /**
  * Hire alerts: email the business when someone taps a Work-or-Hire DM's second
@@ -25,6 +26,10 @@ export type HireAlertKind = "HIRE_TAP" | "HIRE_REPLY" | "REPLY";
 export const REPLY_WINDOW_DAYS = 7;
 /** Typed messages emailed per DM we sent: more than one, so "hi" is not all we pass on. */
 export const MAX_REPLY_ALERTS = 3;
+/** A message with a phone number is emailed past that limit, up to this many in all. */
+export const MAX_REPLY_ALERTS_WITH_PHONE = 6;
+const MEDIA_ONLY_TEXT =
+  "(They sent a photo, a video or a voice note. / Mandó una foto, un video o un audio.)";
 const MAX_TEXT_CHARS = 1000;
 /** A PENDING row younger than this belongs to an attempt that may still be sending. */
 const PENDING_STALE_MS = 2 * 60_000;
@@ -124,8 +129,8 @@ export function buildHireAlertEmail(input: {
             "",
           ]
         : []),
-      `We email you only their first ${MAX_REPLY_ALERTS} messages. Open the chat to see them all.`,
-      `Solo te mandamos por correo sus primeros ${MAX_REPLY_ALERTS} mensajes. Abre el chat para verlos todos.`,
+      "We email you only their first few messages. Open the chat to see them all.",
+      "Solo te mandamos por correo sus primeros mensajes. Abre el chat para verlos todos.",
     ];
   }
 
@@ -307,6 +312,7 @@ export async function alertOnHireReply(job: {
   messageId: string;
   messageText: string;
   senderId: string;
+  hasMedia?: boolean;
 }): Promise<void> {
   try {
     if (hireAlertMode() === "off") return;
@@ -327,6 +333,9 @@ export async function alertOnHireReply(job: {
           OR: [
             { secondButtonLabel: { not: null }, secondButtonReply: { not: null } },
             { hireAlertEmails: { isEmpty: false } },
+            // The bot told them "we got your message", so someone must hear of it.
+            { typedReplyMessage: { not: null } },
+            { askPhoneMessage: { not: null } },
           ],
         },
       },
@@ -362,7 +371,8 @@ export async function alertOnHireReply(job: {
         status: { not: "FAILED" },
       },
     });
-    if (alreadyEmailed >= MAX_REPLY_ALERTS) return;
+    const limit = findUsPhone(job.messageText) ? MAX_REPLY_ALERTS_WITH_PHONE : MAX_REPLY_ALERTS;
+    if (alreadyEmailed >= limit) return;
 
     await sendHireAlert({
       automation: latest.automation,
@@ -370,7 +380,7 @@ export async function alertOnHireReply(job: {
       username: latest.commenterName ?? null,
       kind: latest.commentId.startsWith("ask:") ? "HIRE_REPLY" : "REPLY",
       dedupeKey,
-      messageText: job.messageText,
+      messageText: job.messageText || (job.hasMedia ? MEDIA_ONLY_TEXT : ""),
     });
   } catch (error) {
     const reason = error instanceof Error ? error.name : "unknown error";

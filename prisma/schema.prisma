@@ -198,6 +198,12 @@ model Automation {
   // Who is emailed when someone taps the second button ("Hire us") and when
   // they then type a reply. Empty falls back to HIRE_ALERT_FALLBACK_EMAIL.
   hireAlertEmails      String[] @default([])
+  // Scripted answers when someone types after this campaign's DM. Each is sent
+  // once; empty means no answer. The phone lines are only for people who tapped
+  // the second button ("Hire us").
+  typedReplyMessage    String?
+  askPhoneMessage      String?
+  phoneThanksMessage   String?
   requireFollow           Boolean @default(false)
   followPromptMessage     String?
   followPromptButtonLabel String?
@@ -327,7 +333,7 @@ model LinkClick {
 }
 
 // One row per hire-alert email: a tap on a campaign's second button, or the
-// person's first typed replies (up to 3) after a Work-or-Hire DM. dedupeKey makes each
+// person's first typed replies after a Work-or-Hire DM. dedupeKey makes each
 // alert send at most once across job retries. No message text is stored.
 model LeadAlert {
   id                 String    @id @default(cuid())

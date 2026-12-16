@@ -38,6 +38,9 @@ const createAutomationSchema = z
     linkButtonLabel: z.string().max(20).optional().nullable(),
     secondButtonLabel: z.string().max(20).optional().nullable(),
     secondButtonReply: z.string().max(1000).optional().nullable(),
+    typedReplyMessage: z.string().trim().max(1000).optional().nullable(),
+    askPhoneMessage: z.string().trim().max(1000).optional().nullable(),
+    phoneThanksMessage: z.string().trim().max(1000).optional().nullable(),
     hireAlertEmails: z.array(z.string().trim().email().max(254)).max(5).optional(),
     requireFollow: z.boolean().optional().default(false),
     followPromptMessage: z.string().max(1000).optional().nullable(),
@@ -104,6 +107,9 @@ const updateAutomationSchema = z.object({
   linkButtonLabel: z.string().max(20).optional().nullable(),
   secondButtonLabel: z.string().max(20).optional().nullable(),
   secondButtonReply: z.string().max(1000).optional().nullable(),
+  typedReplyMessage: z.string().trim().max(1000).optional().nullable(),
+  askPhoneMessage: z.string().trim().max(1000).optional().nullable(),
+  phoneThanksMessage: z.string().trim().max(1000).optional().nullable(),
   hireAlertEmails: z.array(z.string().trim().email().max(254)).max(5).optional(),
   requireFollow: z.boolean().optional(),
   followPromptMessage: z.string().max(1000).optional().nullable(),
@@ -396,6 +402,9 @@ export async function POST(request: NextRequest) {
       secondButtonLabel: parsed.data.secondButtonLabel?.trim() || null,
       secondButtonReply: parsed.data.secondButtonReply?.trim() || null,
       hireAlertEmails: parsed.data.hireAlertEmails ?? [],
+      typedReplyMessage: parsed.data.typedReplyMessage || null,
+      askPhoneMessage: parsed.data.askPhoneMessage || null,
+      phoneThanksMessage: parsed.data.phoneThanksMessage || null,
       requireFollow: parsed.data.requireFollow,
       followPromptMessage: parsed.data.requireFollow
         ? parsed.data.followPromptMessage || null
@@ -526,6 +535,11 @@ export async function PATCH(request: NextRequest) {
   if (automationData.publicReplyEnabled === false) {
     automationData.publicReplyMessages = [];
     automationData.publicReplyMessage = null;
+  }
+
+  // An emptied answer is off, stored as null like on create.
+  for (const field of ["typedReplyMessage", "askPhoneMessage", "phoneThanksMessage"] as const) {
+    if (automationData[field] === "") automationData[field] = null;
   }
 
   // One transaction, so a save never lands half applied. Updating the campaign
