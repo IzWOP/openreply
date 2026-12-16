@@ -7,7 +7,7 @@ const accountsSchema = z.object({ accounts: z.array(z.object({
   platformUserId: z.string().optional(), username: z.string(), displayName: z.string().nullish(), isActive: z.boolean().optional(),
 })) });
 const webhooksSchema = z.object({ webhooks: z.array(z.object({ _id: z.string(), url: z.string() })) });
-const EVENTS = ['comment.received', 'message.received', 'message.read'];
+const EVENTS = ['comment.received', 'message.received', 'message.read', 'message.sent'];
 
 export async function listProfiles(apiKey: string) {
   const data = profilesSchema.parse(await zernioRequest({ apiKey, path: '/profiles' }));

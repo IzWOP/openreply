@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/client";
 import { decryptToken, encryptToken } from "@/lib/meta/oauth";
 import { refreshLongLivedToken } from "@/lib/meta/client";
+import { deleteOldTikTokEvents } from "@/lib/tiktok/capture-event";
 
 const DAYS_BEFORE_EXPIRY = 10;
 
@@ -15,6 +16,11 @@ export async function GET(request: NextRequest) {
       { status: 401 }
     );
   }
+
+  // Clean-up only: never let it stop the token refresh.
+  await deleteOldTikTokEvents().catch(() =>
+    console.error("[Cron] Could not delete old TikTok events")
+  );
 
   const cutoffDate = new Date();
   cutoffDate.setDate(cutoffDate.getDate() + DAYS_BEFORE_EXPIRY);
