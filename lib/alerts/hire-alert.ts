@@ -3,7 +3,9 @@ import { recordWorkerAlert } from "@/lib/ops/worker-health";
 
 /**
  * Hire alerts: email the business when someone taps a Work-or-Hire DM's second
- * button ("Hire us"), and again with their words when they type a reply.
+ * button ("Hire us"), and again with their words when they type a reply. Typed
+ * replies are also emailed for campaigns without that button (two link buttons)
+ * when they have hireAlertEmails set.
  *
  * Switch (worker env HIRE_ALERTS):
  *   off  (default) nothing is sent or recorded.
@@ -21,6 +23,8 @@ export type HireAlertKind = "HIRE_TAP" | "HIRE_REPLY" | "REPLY";
 
 /** How far back a reply still counts as an answer to the Work-or-Hire DM. */
 export const REPLY_WINDOW_DAYS = 7;
+/** Typed messages emailed per DM we sent: more than one, so "hi" is not all we pass on. */
+export const MAX_REPLY_ALERTS = 3;
 const MAX_TEXT_CHARS = 1000;
 /** A PENDING row younger than this belongs to an attempt that may still be sending. */
 const PENDING_STALE_MS = 2 * 60_000;
@@ -112,8 +116,16 @@ export function buildHireAlertEmail(input: {
       "",
       `"${words}"`,
       "",
-      "They may send more messages. Open the chat to see them all.",
-      "Puede que manden más mensajes. Abre el chat para verlos todos.",
+      // Without a hire tap we do not know which side they are on.
+      ...(kind === "REPLY"
+        ? [
+            "They may want a job with you, or they may want to hire you.",
+            "Puede que busque trabajo contigo, o que te quiera contratar.",
+            "",
+          ]
+        : []),
+      `We email you only their first ${MAX_REPLY_ALERTS} messages. Open the chat to see them all.`,
+      `Solo te mandamos por correo sus primeros ${MAX_REPLY_ALERTS} mensajes. Abre el chat para verlos todos.`,
     ];
   }
 
@@ -287,7 +299,7 @@ export async function sendHireAlert(input: {
 /**
  * Called for every inbound DM, before any campaign filtering. If the sender got
  * a Work-or-Hire DM (or tapped its second button) in the last 7 days, email
- * their words once for that DM. Never throws.
+ * their words, up to MAX_REPLY_ALERTS messages for that DM. Never throws.
  */
 export async function alertOnHireReply(job: {
   accountConnectionId?: string;
@@ -307,15 +319,20 @@ export async function alertOnHireReply(job: {
         commenterId: job.senderId,
         status: "SENT",
         createdAt: { gte: since },
+        // Answers to keyword DMs log one row per message (dm:<id>). Counting
+        // from those would restart the limit below on every message.
+        NOT: { commentId: { startsWith: "dm:" } },
         automation: {
           isActive: true,
-          secondButtonLabel: { not: null },
-          secondButtonReply: { not: null },
+          OR: [
+            { secondButtonLabel: { not: null }, secondButtonReply: { not: null } },
+            { hireAlertEmails: { isEmpty: false } },
+          ],
         },
       },
       orderBy: { createdAt: "desc" },
       select: {
-        id: true,
+        createdAt: true,
         commentId: true,
         commenterName: true,
         automation: {
@@ -332,12 +349,27 @@ export async function alertOnHireReply(job: {
     });
     if (!latest) return;
 
+    // Keyed on the message alone: a new tap between a failed try and its retry
+    // must not email the same words twice.
+    const dedupeKey = `reply:${job.messageId}`;
+    const alreadyEmailed = await prisma.leadAlert.count({
+      where: {
+        automationId: latest.automation.id,
+        userId: job.senderId,
+        kind: { in: ["HIRE_REPLY", "REPLY"] },
+        createdAt: { gte: latest.createdAt },
+        dedupeKey: { not: dedupeKey },
+        status: { not: "FAILED" },
+      },
+    });
+    if (alreadyEmailed >= MAX_REPLY_ALERTS) return;
+
     await sendHireAlert({
       automation: latest.automation,
       userId: job.senderId,
       username: latest.commenterName ?? null,
       kind: latest.commentId.startsWith("ask:") ? "HIRE_REPLY" : "REPLY",
-      dedupeKey: `reply:${latest.id}`,
+      dedupeKey,
       messageText: job.messageText,
     });
   } catch (error) {

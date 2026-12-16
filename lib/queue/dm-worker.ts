@@ -159,23 +159,35 @@ function buildLinkButtons(
 }
 
 /**
- * Fallback text when Meta rejects the button template: render the primary link
- * inline, then append any extra tracked URLs on their own lines so no link is
- * lost.
+ * Fallback text when Meta rejects the button template. A single link goes where
+ * the message has its {link} marker (or the raw URL). Otherwise, and whenever the
+ * DM offered a choice (two or more links, or a link plus the hire button), each
+ * link goes on its own line after its button label, so the person can tell them
+ * apart and no link is lost.
  */
 function buildInlineLinkFallback(
-  message: string,
+  automation: Parameters<typeof secondButtonFor>[0] & {
+    dmMessage: string;
+    linkButtonLabel: string | null;
+    trackedLinks: WorkerTrackedLink[];
+  },
   commenterName: string | null | undefined,
-  trackedLinks: WorkerTrackedLink[],
   bodyText: string
 ): string {
-  const base =
-    renderMessageWithTracking({ message, commenterName, trackedLinks }) ||
-    bodyText;
-  const extraUrls = trackedLinks
-    .slice(1)
-    .map((link) => buildTrackedUrl(link.slug));
-  return extraUrls.length > 0 ? `${base}\n${extraUrls.join("\n")}` : base;
+  const { dmMessage, linkButtonLabel, trackedLinks } = automation;
+  const isChoice = trackedLinks.length > 1 || secondButtonFor(automation) !== null;
+  if (!isChoice) {
+    const inline = renderMessageWithTracking({ message: dmMessage, commenterName, trackedLinks });
+    if (trackedLinks.some((link) => inline.includes(buildTrackedUrl(link.slug)))) return inline;
+  }
+
+  // bodyText has no {link} marker; this only swaps a raw destination URL typed
+  // into the message for its tracked one.
+  const body = renderMessageWithTracking({ message: bodyText, commenterName, trackedLinks });
+  const lines = buildLinkButtons(trackedLinks, linkButtonLabel).map(
+    ({ title, url }) => `${title}: ${url}`
+  );
+  return lines.length > 0 ? `${body}\n\n${lines.join("\n")}` : body;
 }
 
 /**
@@ -284,12 +296,7 @@ async function sendRevealDirectMessage({
         instagramAccountId: automation.instagramAccount.instagramId,
         userId: userId,
         message: withSecondChoiceText(
-          buildInlineLinkFallback(
-            automation.dmMessage,
-            commenterName,
-            automation.trackedLinks,
-            bodyText
-          ),
+          buildInlineLinkFallback(automation, commenterName, bodyText),
           automation
         ),
       });
@@ -761,12 +768,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
             "[DM Worker] Button template rejected, falling back to inline link:",
             formatError(buttonError)
           );
-          const inlineFallback = buildInlineLinkFallback(
-            automation.dmMessage,
-            commenterName,
-            automation.trackedLinks,
-            bodyText
-          );
+          const inlineFallback = buildInlineLinkFallback(automation, commenterName, bodyText);
           // No buttons in plain text, so spell the second choice out.
           const fallbackMessage = withSecondChoiceText(inlineFallback, automation);
           try {

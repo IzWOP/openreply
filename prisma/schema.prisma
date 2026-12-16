@@ -327,7 +327,7 @@ model LinkClick {
 }
 
 // One row per hire-alert email: a tap on a campaign's second button, or the
-// person's first typed reply after a Work-or-Hire DM. dedupeKey makes each
+// person's first typed replies (up to 3) after a Work-or-Hire DM. dedupeKey makes each
 // alert send at most once across job retries. No message text is stored.
 model LeadAlert {
   id                 String    @id @default(cuid())

@@ -7,6 +7,7 @@ const { mockPrisma, mockRecordWorkerAlert, mockFetch } = vi.hoisted(() => ({
       findUnique: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
+      count: vi.fn(),
     },
     dmLog: { findFirst: vi.fn() },
   },
@@ -65,6 +66,7 @@ beforeEach(() => {
   mockPrisma.leadAlert.create.mockResolvedValue({ id: "la_1", status: "PENDING" });
   mockPrisma.leadAlert.update.mockResolvedValue({});
   mockPrisma.leadAlert.updateMany.mockResolvedValue({ count: 1 });
+  mockPrisma.leadAlert.count.mockResolvedValue(0);
 });
 
 afterEach(() => {
@@ -285,12 +287,29 @@ describe("buildHireAlertEmail", () => {
     const email = buildHireAlertEmail({ automation, username: "maria_h", kind: "REPLY", messageText: "hola" });
     expect(email.subject).toBe("@maria_h answered your Work-or-Hire DM");
   });
+
+  it("says a plain reply may be about work or about hiring, in both languages", () => {
+    const email = buildHireAlertEmail({ automation, username: "maria_h", kind: "REPLY", messageText: "hola" });
+    expect(email.text).toContain("They may want a job with you, or they may want to hire you.");
+    expect(email.text).toContain("Puede que busque trabajo contigo, o que te quiera contratar.");
+  });
+
+  it("does not say that after a hire tap, when we know they want to hire", () => {
+    const email = buildHireAlertEmail({ automation, username: "maria_h", kind: "HIRE_REPLY", messageText: "hola" });
+    expect(email.text).not.toContain("They may want a job with you");
+  });
+
+  it("tells the reader that only the first 3 messages are emailed", () => {
+    const email = buildHireAlertEmail({ automation, username: "maria_h", kind: "REPLY", messageText: "hola" });
+    expect(email.text).toContain("We email you only their first 3 messages.");
+    expect(email.text).toContain("Solo te mandamos por correo sus primeros 3 mensajes.");
+  });
 });
 
 describe("alertOnHireReply", () => {
   const job = { instagramAccountId: "ig_1", messageId: "mid_9", messageText: "Final clean in Katy", senderId: "u_1" };
 
-  it("emails the first reply after a hire tap, keyed on that tap", async () => {
+  it("emails a reply after a hire tap, keyed on the message", async () => {
     setLive();
     mockPrisma.dmLog.findFirst.mockResolvedValue({
       id: "log_tap",
@@ -310,7 +329,7 @@ describe("alertOnHireReply", () => {
       })
     );
     expect(mockPrisma.leadAlert.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ dedupeKey: "reply:log_tap", kind: "HIRE_REPLY" }),
+      data: expect.objectContaining({ dedupeKey: "reply:mid_9", kind: "HIRE_REPLY" }),
     });
     expect(sentBody().text).toContain("Final clean in Katy");
   });
@@ -325,8 +344,74 @@ describe("alertOnHireReply", () => {
     });
     await alertOnHireReply(job);
     expect(mockPrisma.leadAlert.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ dedupeKey: "reply:log_comment", kind: "REPLY" }),
+      data: expect.objectContaining({ dedupeKey: "reply:mid_9", kind: "REPLY" }),
     });
+  });
+
+  it("covers chat-reply campaigns and any campaign with alert emails set (two-link campaigns)", async () => {
+    setLive();
+    mockPrisma.dmLog.findFirst.mockResolvedValue(null);
+    await alertOnHireReply(job);
+    expect(mockPrisma.dmLog.findFirst.mock.calls[0][0].where.automation).toEqual({
+      isActive: true,
+      OR: [
+        { secondButtonLabel: { not: null }, secondButtonReply: { not: null } },
+        { hireAlertEmails: { isEmpty: false } },
+      ],
+    });
+  });
+
+  const sentAt = new Date("2026-12-15T18:00:00Z");
+  const loggedDm = { id: "log_comment", createdAt: sentAt, commentId: "1789", commenterName: "maria_h", automation };
+
+  it("still emails the third message for the same DM, so a first \"hi\" does not use up the alert", async () => {
+    setLive();
+    mockPrisma.dmLog.findFirst.mockResolvedValue(loggedDm);
+    mockPrisma.leadAlert.count.mockResolvedValue(2);
+    await alertOnHireReply(job);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after 3 emailed messages for the same DM", async () => {
+    setLive();
+    mockPrisma.dmLog.findFirst.mockResolvedValue(loggedDm);
+    mockPrisma.leadAlert.count.mockResolvedValue(3);
+    await alertOnHireReply(job);
+    expect(mockPrisma.leadAlert.create).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("counts this person's other emailed messages since our DM, leaving out failed emails", async () => {
+    setLive();
+    mockPrisma.dmLog.findFirst.mockResolvedValue(loggedDm);
+    await alertOnHireReply(job);
+    expect(mockPrisma.leadAlert.count).toHaveBeenCalledWith({
+      where: {
+        automationId: "auto_1",
+        userId: "u_1",
+        kind: { in: ["HIRE_REPLY", "REPLY"] },
+        createdAt: { gte: sentAt },
+        dedupeKey: { not: "reply:mid_9" },
+        status: { not: "FAILED" },
+      },
+    });
+  });
+
+  it("uses the same key when a new tap lands before a retry, so one message is emailed once", async () => {
+    setLive();
+    mockPrisma.dmLog.findFirst.mockResolvedValueOnce(loggedDm);
+    await alertOnHireReply(job);
+    mockPrisma.dmLog.findFirst.mockResolvedValueOnce({ ...loggedDm, id: "log_tap2", commentId: "ask:mid_2" });
+    await alertOnHireReply(job);
+    const keys = mockPrisma.leadAlert.create.mock.calls.map((c) => c[0].data.dedupeKey);
+    expect(keys[0]).toBe(keys[1]);
+  });
+
+  it("ignores our answers to keyword DMs, which would restart the 3-message limit each time", async () => {
+    setLive();
+    mockPrisma.dmLog.findFirst.mockResolvedValue(null);
+    await alertOnHireReply(job);
+    expect(mockPrisma.dmLog.findFirst.mock.calls[0][0].where.NOT).toEqual({ commentId: { startsWith: "dm:" } });
   });
 
   it("does nothing when the person got no Work-or-Hire DM in the last 7 days", async () => {

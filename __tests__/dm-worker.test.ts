@@ -1909,6 +1909,87 @@ describe("DM Worker — second button (work or hire)", () => {
     );
   });
 
+  it("keeps the labelled Apply link in the plain-text fallback of a hire-button campaign", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([choiceAutomation]);
+    mockSendPrivateReplyWithLinkButton.mockRejectedValueOnce(
+      new MetaApiError(100, undefined, undefined, "Unsupported message template")
+    );
+    const processor = getProcessor();
+    await processor(createMockJob());
+    expect(mockSendPrivateReply.mock.calls[0][3]).toBe(
+      "Hi commenter_user! Are you looking for work, or looking to hire us?\n\n" +
+        "Looking for work: http://localhost:3000/r/apply1\n\n" +
+        "Looking to hire us: Great! Tell us the job, the city and the date."
+    );
+  });
+
+  const twoLinkAutomation = {
+    ...choiceAutomation,
+    linkButtonLabel: "Work / Trabajo",
+    secondButtonLabel: null,
+    secondButtonReply: null,
+    trackedLinks: [
+      { slug: "work1", label: null, destinationUrl: "https://crew-kit.vercel.app/ya" },
+      { slug: "hire1", label: "Hire us / Contratar", destinationUrl: "https://yacleaning.com/#contact" },
+    ],
+  };
+  const twoLinkFallback =
+    "Hi commenter_user! Are you looking for work, or looking to hire us?\n\n" +
+    "Work / Trabajo: http://localhost:3000/r/work1\n" +
+    "Hire us / Contratar: http://localhost:3000/r/hire1";
+
+  it("labels both links in the plain-text fallback of a two-link campaign", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([twoLinkAutomation]);
+    mockSendPrivateReplyWithLinkButton.mockRejectedValueOnce(
+      new MetaApiError(100, undefined, undefined, "Unsupported message template")
+    );
+    const processor = getProcessor();
+    await processor(createMockJob());
+    expect(mockSendPrivateReply.mock.calls[0][3]).toBe(twoLinkFallback);
+  });
+
+  it("does not repeat the first link when the message has a {link} marker", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...twoLinkAutomation, dmMessage: `${twoLinkAutomation.dmMessage} {link}` },
+    ]);
+    mockSendPrivateReplyWithLinkButton.mockRejectedValueOnce(
+      new MetaApiError(100, undefined, undefined, "Unsupported message template")
+    );
+    const processor = getProcessor();
+    await processor(createMockJob());
+    expect(mockSendPrivateReply.mock.calls[0][3]).toBe(twoLinkFallback);
+  });
+
+  it.each([
+    ["inline when the message has a {link} marker", "Here it is: {link} Enjoy!", "Here it is: http://localhost:3000/r/one Enjoy!"],
+    ["on its own line when the message has no marker", "Here it is!", "Here it is!\n\nGet it: http://localhost:3000/r/one"],
+  ])("puts a single link %s", async (_name, dmMessage, expected) => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...twoLinkAutomation,
+        dmMessage,
+        linkButtonLabel: "Get it",
+        trackedLinks: [{ slug: "one", label: null, destinationUrl: "https://example.com/one" }],
+      },
+    ]);
+    mockSendPrivateReplyWithLinkButton.mockRejectedValueOnce(
+      new MetaApiError(100, undefined, undefined, "Unsupported message template")
+    );
+    const processor = getProcessor();
+    await processor(createMockJob());
+    expect(mockSendPrivateReply.mock.calls[0][3]).toBe(expected);
+  });
+
+  it("labels both links in the fallback on the button-tap path too", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(twoLinkAutomation);
+    mockSendDirectMessageWithLinkButton.mockRejectedValueOnce(
+      new MetaApiError(100, undefined, undefined, "Unsupported message template")
+    );
+    const processor = getProcessor();
+    await processor(createMockPostbackJob());
+    expect(mockSendDirectMessage.mock.calls[0][3]).toBe(twoLinkFallback);
+  });
+
   it("does not send the Apply link when the hire button is tapped", async () => {
     mockPrisma.automation.findFirst.mockResolvedValue(choiceAutomation);
     const processor = getProcessor();
