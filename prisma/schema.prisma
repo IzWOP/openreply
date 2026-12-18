@@ -201,6 +201,9 @@ model Automation {
   // Who is emailed when someone taps the second button ("Hire us") and when
   // they then type a reply. Empty falls back to HIRE_ALERT_FALLBACK_EMAIL.
   hireAlertEmails      String[] @default([])
+  // Which business a hire lead from this campaign belongs to, sent to the lead
+  // webhook as "business". Null means this campaign sends no leads.
+  leadBusinessTag String?
   // Scripted answers when someone types after this campaign's DM. Each is sent
   // once; empty means no answer. The phone lines are only for people who tapped
   // the second button ("Hire us").
@@ -383,6 +386,24 @@ model DmChat {
   updatedAt           DateTime  @updatedAt
 
   @@unique([instagramAccountId, userId])
+}
+
+// Outbox for the lead webhook. payload is emptied once the lead is delivered.
+model LeadDelivery {
+  id                 String    @id @default(cuid())
+  automationId       String
+  instagramAccountId String
+  userId             String
+  kind               String
+  eventKey           String    @unique
+  payload            Json
+  status             String    @default("PENDING")
+  attempts           Int       @default(0)
+  lastError          String?
+  sentAt             DateTime?
+  createdAt          DateTime  @default(now())
+
+  @@index([status, createdAt])
 }
 
 model WebhookEvent {

@@ -79,15 +79,24 @@ export interface ProcessMessageJob {
   hasMedia?: boolean;
 }
 
+// Deliver one row of the lead outbox to the lead webhook.
+export interface ProcessLeadJob {
+  accountConnectionId?: string;
+  instagramAccountId: string;
+  leadDeliveryId: string;
+}
+
 export type DmQueueJob =
   | ProcessCommentJob
   | ProcessPostbackJob
   | ProcessFollowUpJob
-  | ProcessMessageJob;
+  | ProcessMessageJob
+  | ProcessLeadJob;
 
 export const POSTBACK_JOB_NAME = "process-postback";
 export const FOLLOWUP_JOB_NAME = "process-followup";
 export const MESSAGE_JOB_NAME = "process-message";
+export const LEAD_JOB_NAME = "deliver-lead";
 
 let dmQueue: Queue<DmQueueJob> | null = null;
 

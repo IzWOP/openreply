@@ -1,6 +1,7 @@
 import { createDMWorker } from "@/lib/queue/dm-worker";
 import { recordWorkerHeartbeat } from "@/lib/ops/worker-health";
 import { reconcileComments } from "@/lib/polling/comment-reconciler";
+import { sweepLeadDeliveries } from "@/lib/leads/lead-webhook";
 import { attachPendingNextReels } from "@/lib/automation/attach-next-reel";
 import os from "node:os";
 
@@ -38,6 +39,7 @@ async function poll() {
       console.log("[DM Worker] Next-reel attachment:", attached);
     }
     await reconcileComments();
+    await sweepLeadDeliveries();
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     console.error("[DM Worker] Comment reconciliation failed:", message);

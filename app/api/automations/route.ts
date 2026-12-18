@@ -43,6 +43,7 @@ const createAutomationSchema = z
     askPhoneMessage: z.string().trim().max(1000).optional().nullable(),
     phoneThanksMessage: z.string().trim().max(1000).optional().nullable(),
     hireAlertEmails: z.array(z.string().trim().email().max(254)).max(5).optional(),
+    leadBusinessTag: z.string().trim().regex(/^[a-z0-9_-]{1,20}$/).optional().nullable(),
     requireFollow: z.boolean().optional().default(false),
     followPromptMessage: z.string().max(1000).optional().nullable(),
     followPromptButtonLabel: z.string().max(20).optional().nullable(),
@@ -113,6 +114,7 @@ const updateAutomationSchema = z.object({
   askPhoneMessage: z.string().trim().max(1000).optional().nullable(),
   phoneThanksMessage: z.string().trim().max(1000).optional().nullable(),
   hireAlertEmails: z.array(z.string().trim().email().max(254)).max(5).optional(),
+  leadBusinessTag: z.string().trim().regex(/^[a-z0-9_-]{1,20}$/).optional().nullable(),
   requireFollow: z.boolean().optional(),
   followPromptMessage: z.string().max(1000).optional().nullable(),
   followPromptButtonLabel: z.string().max(20).optional().nullable(),
@@ -408,6 +410,7 @@ export async function POST(request: NextRequest) {
       typedReplyMessage: parsed.data.typedReplyMessage || null,
       askPhoneMessage: parsed.data.askPhoneMessage || null,
       phoneThanksMessage: parsed.data.phoneThanksMessage || null,
+      leadBusinessTag: parsed.data.leadBusinessTag || null,
       requireFollow: parsed.data.requireFollow,
       followPromptMessage: parsed.data.requireFollow
         ? parsed.data.followPromptMessage || null
@@ -544,6 +547,7 @@ export async function PATCH(request: NextRequest) {
   for (const field of ["typedReplyMessage", "askPhoneMessage", "phoneThanksMessage"] as const) {
     if (automationData[field] === "") automationData[field] = null;
   }
+  if (automationData.leadBusinessTag === "") automationData.leadBusinessTag = null;
 
   // One transaction, so a save never lands half applied. Updating the campaign
   // first locks its row, which makes a second save of the same campaign wait

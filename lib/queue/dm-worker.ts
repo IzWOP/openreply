@@ -13,8 +13,10 @@ import {
   MESSAGE_JOB_NAME,
   POSTBACK_JOB_NAME,
   FOLLOWUP_JOB_NAME,
+  LEAD_JOB_NAME,
   type DmQueueJob,
   type ProcessCommentJob,
+  type ProcessLeadJob,
   type ProcessMessageJob,
   type ProcessPostbackJob,
   type ProcessFollowUpJob,
@@ -48,6 +50,7 @@ import {
 import { recordWorkerAlert } from "@/lib/ops/worker-health";
 import { alertOnHireReply, sendHireAlert } from "@/lib/alerts/hire-alert";
 import { findUsPhone, pickTypedReply } from "@/lib/bot/typed-reply";
+import { deliverLead, queueLeadEvent, queueLeadReply } from "@/lib/leads/lead-webhook";
 import {
   claimAutoDm,
   dmAutoRulesOn,
@@ -1404,6 +1407,27 @@ async function processAskPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       kind: "HIRE_TAP",
       dedupeKey: `tap:${automation.id}:${tapId}`,
     });
+    // The first DM the person got on this account, for the lead's context.
+    const firstDm = await prisma.dmLog
+      .findFirst({
+        where: {
+          instagramAccountId: automation.instagramAccountId,
+          commenterId: userId,
+          commentId: { startsWith: "dm:" },
+          createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+        },
+        orderBy: { createdAt: "desc" },
+        select: { commentText: true },
+      })
+      .catch(() => null);
+    await queueLeadEvent({
+      automation,
+      userId,
+      username: commenterName,
+      kind: "hire_tap",
+      eventKey: `igdm:tap:${automation.id}:${tapId}`,
+      firstMessage: firstDm?.commentText ?? null,
+    });
   }
 }
 
@@ -1478,6 +1502,8 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
     // Work-or-Hire campaigns keep the DM trigger off. Runs after any reply so
     // the person is answered first. Never throws.
     await alertOnHireReply(job.data);
+    // Adds a typed message to a Hire-us lead. Never throws.
+    await queueLeadReply(job.data);
   }
 }
 
@@ -2015,6 +2041,11 @@ async function dispatchJob(job: Job<DmQueueJob>): Promise<void> {
   if (job.name === MESSAGE_JOB_NAME) {
     return processMessage(job as Job<ProcessMessageJob>);
   }
+  if (job.name === LEAD_JOB_NAME) {
+    const outcome = await deliverLead((job as Job<ProcessLeadJob>).data.leadDeliveryId);
+    if (outcome === "retry") throw new Error("Lead webhook did not accept the lead yet");
+    return;
+  }
   return processComment(job as Job<ProcessCommentJob>);
 }
 
@@ -2095,6 +2126,9 @@ export function createDMWorker(): Worker<DmQueueJob> {
       `[DM Worker] Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
       err.message
     );
+    // A lead job that fails is retried or swept. Only a DEAD lead alerts, and
+    // deliverLead raises that alert itself, so no failure record is written here.
+    if (job?.name === LEAD_JOB_NAME) return;
     void recordWorkerFailure(job, err);
   });
 

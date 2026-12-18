@@ -20,6 +20,9 @@ const {
   mockAlertOnHireReply,
   mockGetUserProfile,
   mockGetConversationWithUser,
+  mockQueueLeadEvent,
+  mockQueueLeadReply,
+  mockDeliverLead,
 } = vi.hoisted(() => ({
   mockPrisma: {
     zernioConnection: { findUnique: vi.fn() },
@@ -76,6 +79,15 @@ const {
   mockAlertOnHireReply: vi.fn(),
   mockGetUserProfile: vi.fn(),
   mockGetConversationWithUser: vi.fn(),
+  mockQueueLeadEvent: vi.fn(),
+  mockQueueLeadReply: vi.fn(),
+  mockDeliverLead: vi.fn(),
+}));
+
+vi.mock("@/lib/leads/lead-webhook", () => ({
+  queueLeadEvent: mockQueueLeadEvent,
+  queueLeadReply: mockQueueLeadReply,
+  deliverLead: mockDeliverLead,
 }));
 
 vi.mock("@/lib/alerts/hire-alert", () => ({
@@ -149,6 +161,7 @@ vi.mock("@/lib/queue/client", () => ({
   POSTBACK_JOB_NAME: "process-postback",
   FOLLOWUP_JOB_NAME: "process-followup",
   MESSAGE_JOB_NAME: "process-message",
+  LEAD_JOB_NAME: "deliver-lead",
 }));
 
 vi.mock("bullmq", () => {
@@ -2584,5 +2597,79 @@ describe("DM Worker — automatic DM rules", () => {
       data: [{ id: "msg_006" }],
       skipDuplicates: true,
     });
+  });
+});
+
+describe("DM Worker — lead webhook wiring", () => {
+  const choiceAutomation = {
+    ...mockAutomation,
+    dmMessage: "Hi {username}! Are you looking for work, or looking to hire us?",
+    linkButtonLabel: "Looking for work",
+    secondButtonLabel: "Looking to hire us",
+    secondButtonReply: "Great! Tell us the job, the city and the date.",
+    trackedLinks: [],
+  };
+
+  it("queues a hire_tap lead after the hire reply, even when the reply fails", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(choiceAutomation);
+    mockSendDirectMessage.mockRejectedValueOnce(new Error("boom"));
+    const processor = getProcessor();
+    await expect(
+      processor(
+        createMockPostbackJob({
+          instagramAccountId: "ig_456",
+          userId: "u_1",
+          payload: "ask:auto_789",
+          mid: "mid_L1",
+        })
+      )
+    ).rejects.toThrow();
+    expect(mockQueueLeadEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: "u_1",
+        kind: "hire_tap",
+        eventKey: "igdm:tap:auto_789:mid_L1",
+      })
+    );
+  });
+
+  it("queues a lead reply for every inbound DM, after the hire alert", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    const order: string[] = [];
+    mockAlertOnHireReply.mockImplementationOnce(async () => {
+      order.push("alert");
+    });
+    mockQueueLeadReply.mockImplementationOnce(async () => {
+      order.push("lead");
+    });
+    const processor = getProcessor();
+    const job = {
+      name: "process-message",
+      data: {
+        instagramAccountId: "ig_456",
+        messageId: "mid_lr",
+        messageText: "Final clean in Katy",
+        senderId: "u_3",
+      },
+      id: "message_job_lr",
+      attemptsMade: 0,
+    };
+    await processor(job);
+    expect(mockQueueLeadReply).toHaveBeenCalledWith(job.data);
+    expect(order).toEqual(["alert", "lead"]);
+  });
+
+  it("throws so the queue retries when the lead webhook asks for a retry", async () => {
+    mockDeliverLead.mockResolvedValueOnce("retry");
+    const processor = getProcessor();
+    await expect(
+      processor({
+        name: "deliver-lead",
+        data: { instagramAccountId: "ig_456", leadDeliveryId: "lead_1" },
+        id: "lead_job_1",
+        attemptsMade: 0,
+      })
+    ).rejects.toThrow("Lead webhook did not accept the lead yet");
+    expect(mockDeliverLead).toHaveBeenCalledWith("lead_1");
   });
 });
