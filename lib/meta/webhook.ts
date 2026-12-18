@@ -249,6 +249,28 @@ export function parseMessageEvents(
   return events;
 }
 
+export interface WebhookEchoEvent {
+  instagramAccountId: string;
+  userId: string;
+  messageId: string;
+}
+
+/** Copies of messages the account sent (by the bot or by a person). */
+export function parseEchoEvents(payload: WebhookPayload): WebhookEchoEvent[] {
+  const events: WebhookEchoEvent[] = [];
+  if (payload.object !== "instagram") return events;
+  for (const entry of payload.entry ?? []) {
+    for (const messaging of entry.messaging ?? []) {
+      const message = messaging.message;
+      if (!message?.is_echo || message.is_deleted) continue;
+      const userId = messaging.recipient?.id;
+      if (!entry.id || !message.mid || !userId || userId === entry.id) continue;
+      events.push({ instagramAccountId: entry.id, userId, messageId: message.mid });
+    }
+  }
+  return events;
+}
+
 /**
  * Parse Instagram DM read receipts. When a user reads an opening DM but does
  * not tap its button, the webhook route uses this to schedule the reveal after

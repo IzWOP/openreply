@@ -2,7 +2,7 @@ import { decryptToken } from "@/lib/meta/oauth";
 import { prisma } from "@/lib/db/client";
 
 export type InstagramContext =
-  | { provider: "META"; accessToken: string }
+  | { provider: "META"; accessToken: string; recordBotSends?: boolean }
   | {
       provider: "ZERNIO";
       apiKey: string;

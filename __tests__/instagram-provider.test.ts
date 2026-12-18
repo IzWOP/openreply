@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/db/client", () => ({
-  prisma: { zernioConnection: { findUnique: vi.fn() } },
+  prisma: {
+    zernioConnection: { findUnique: vi.fn() },
+    botMessage: { createMany: vi.fn() },
+  },
 }));
 vi.mock("@/lib/meta/oauth", () => ({
   decryptToken: (value: string) => `decrypted:${value}`,
@@ -12,6 +15,7 @@ import {
   getRecentMediaComments,
   getUserFollowStatus,
   getUserMedia,
+  sendDirectMessage,
 } from "@/lib/instagram/provider";
 import { zernioRequest } from "@/lib/zernio/client";
 import { RateLimitError, TokenExpiredError } from "@/lib/meta/client";
@@ -279,4 +283,40 @@ it('treats a lost public-reply response as unconfirmed instead of safe to repeat
   respond({ data: {} });
   await expect(sendCommentReply({ context, commentId: 'comment', postId: 'post', message: 'Thanks' })).rejects.toMatchObject({ name: 'ZernioDeliveryUnconfirmedError' });
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it("records the message id only for a context marked recordBotSends", async () => {
+  vi.mocked(prisma.botMessage.createMany).mockClear();
+  respond({ recipient_id: "user", message_id: "mid_bot" });
+  await sendDirectMessage({
+    context: { provider: "META", accessToken: "token", recordBotSends: true },
+    instagramAccountId: "ig",
+    userId: "user",
+    message: "hi",
+  });
+  expect(prisma.botMessage.createMany).toHaveBeenCalledWith({
+    data: [{ id: "mid_bot" }],
+    skipDuplicates: true,
+  });
+
+  respond({ recipient_id: "user", message_id: "mid_human" });
+  await sendDirectMessage({
+    context: { provider: "META", accessToken: "token" },
+    instagramAccountId: "ig",
+    userId: "user",
+    message: "hi",
+  });
+  expect(prisma.botMessage.createMany).toHaveBeenCalledTimes(1);
+});
+
+it("never records a Zernio send", async () => {
+  vi.mocked(prisma.botMessage.createMany).mockClear();
+  respond({ messageId: "mid_zernio" });
+  await sendDirectMessage({
+    context,
+    instagramAccountId: "ig",
+    userId: "user",
+    message: "hi",
+  });
+  expect(prisma.botMessage.createMany).not.toHaveBeenCalled();
 });

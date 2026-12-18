@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   verifyWebhookSignature,
   parseCommentEvents,
+  parseEchoEvents,
   parseMessageEvents,
   parseReadEvents,
 } from "../lib/meta/webhook";
@@ -525,5 +526,85 @@ describe("parseReadEvents", () => {
     };
 
     expect(parseReadEvents(payload)).toHaveLength(0);
+  });
+});
+
+describe("parseEchoEvents", () => {
+  it("returns the recipient and message id of an echo", () => {
+    const payload = {
+      object: "instagram",
+      entry: [
+        {
+          id: "ig_456",
+          time: 1234567890,
+          messaging: [
+            {
+              sender: { id: "ig_456" },
+              recipient: { id: "user_123" },
+              message: { mid: "mid.echo", text: "Hi", is_echo: true },
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(parseEchoEvents(payload)).toEqual([
+      {
+        instagramAccountId: "ig_456",
+        userId: "user_123",
+        messageId: "mid.echo",
+      },
+    ]);
+  });
+
+  it("ignores inbound messages, deleted echoes and echoes with no recipient", () => {
+    const payload = {
+      object: "instagram",
+      entry: [
+        {
+          id: "ig_456",
+          time: 1234567890,
+          messaging: [
+            {
+              sender: { id: "user_123" },
+              recipient: { id: "ig_456" },
+              message: { mid: "mid.in", text: "Hi" },
+            },
+            {
+              sender: { id: "ig_456" },
+              recipient: { id: "user_123" },
+              message: { mid: "mid.deleted", is_echo: true, is_deleted: true },
+            },
+            {
+              sender: { id: "ig_456" },
+              message: { mid: "mid.no_recipient", is_echo: true, text: "Hi" },
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(parseEchoEvents(payload)).toHaveLength(0);
+  });
+
+  it("ignores non-instagram payloads", () => {
+    const payload = {
+      object: "page",
+      entry: [
+        {
+          id: "ig_456",
+          time: 1234567890,
+          messaging: [
+            {
+              sender: { id: "ig_456" },
+              recipient: { id: "user_123" },
+              message: { mid: "mid.echo", text: "Hi", is_echo: true },
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(parseEchoEvents(payload)).toHaveLength(0);
   });
 });

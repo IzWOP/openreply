@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/db/client';
 import { getDMQueue, MESSAGE_JOB_NAME, POSTBACK_JOB_NAME } from '@/lib/queue/client';
-import { parseCommentEvents, parseMessageEvents, parsePostbackEvents, parseReadEvents } from '@/lib/meta/webhook';
+import { parseCommentEvents, parseEchoEvents, parseMessageEvents, parsePostbackEvents, parseReadEvents } from '@/lib/meta/webhook';
 import { Prisma, type InstagramProvider } from '@/app/generated/prisma/client';
 
 const OPENING_DM_READ_FALLBACK_DELAY_MS = 5 * 60 * 1000;
@@ -126,6 +126,24 @@ export async function processInstagramWebhook({ payload: incoming, provider, wor
           where: { id: webhookEvent.id },
           data: { workspaceId: account.workspaceId },
         });
+      }
+    }
+
+    // Store echo ids so the worker can tell a hand-typed reply from its own.
+    // Never fails the webhook. Zernio sends no echoes.
+    if (provider === "META") {
+      const echoes = parseEchoEvents(payload as Parameters<typeof parseEchoEvents>[0])
+        .map((event) => ({
+          id: event.messageId,
+          instagramAccountId: accountMap.get(event.instagramAccountId)?.id,
+          userId: event.userId,
+        }))
+        .filter((row): row is { id: string; instagramAccountId: string; userId: string } =>
+          Boolean(row.instagramAccountId));
+      if (echoes.length > 0) {
+        await prisma.dmEcho
+          .createMany({ data: echoes, skipDuplicates: true })
+          .catch(() => undefined);
       }
     }
 

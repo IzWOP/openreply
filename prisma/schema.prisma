@@ -350,6 +350,38 @@ model LeadAlert {
   @@index([automationId])
 }
 
+// Message ids of DMs the worker sent. An echo whose id is not here was typed by a person.
+model BotMessage {
+  id        String   @id
+  createdAt DateTime @default(now())
+}
+
+// Instagram's copy ("echo") of each message the account sent. No text is stored.
+model DmEcho {
+  id                 String   @id
+  instagramAccountId String
+  userId             String
+  createdAt          DateTime @default(now())
+
+  @@index([instagramAccountId, userId])
+}
+
+// One row per chat: an account (InstagramAccount.id) and a person (IGSID).
+model DmChat {
+  id                  String    @id @default(cuid())
+  instagramAccountId  String
+  userId              String
+  humanRepliedAt      DateTime?
+  humanSource         String?
+  historyCheckedAt    DateTime?
+  lastAutoDmAt        DateTime?
+  lastAutoDmMessageId String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@unique([instagramAccountId, userId])
+}
+
 model WebhookEvent {
   id          String        @id @default(cuid())
   workspaceId String?

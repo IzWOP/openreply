@@ -40,6 +40,9 @@ const {
     operationalEvent: {
       create: vi.fn(),
     },
+    botMessage: {
+      createMany: vi.fn(),
+    },
   },
   mockSendPrivateReply: vi.fn(),
   mockSendPrivateReplyWithLinkButton: vi.fn(),
@@ -252,6 +255,7 @@ beforeEach(() => {
     workspaceId: "workspace_123",
   });
   mockPrisma.operationalEvent.create.mockResolvedValue({});
+  mockPrisma.botMessage.createMany.mockReset().mockResolvedValue({ count: 1 });
   mockDecryptToken.mockReturnValue("decrypted_token");
   mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "LINK" });
   mockReserveWorkspaceDMSend.mockResolvedValue({
@@ -326,6 +330,20 @@ describe("DM Worker — comments left on an ad", () => {
       })
     );
     expect(mockSendPrivateReply).toHaveBeenCalled();
+  });
+});
+
+describe("DM Worker — bot message ids", () => {
+  it("marks worker sends so their ids are recorded", async () => {
+    const processor = getProcessor();
+
+    await processor(createMockJob());
+
+    expect(mockSendPrivateReply).toHaveBeenCalled();
+    expect(mockPrisma.botMessage.createMany).toHaveBeenCalledWith({
+      data: [{ id: "msg_001" }],
+      skipDuplicates: true,
+    });
   });
 });
 

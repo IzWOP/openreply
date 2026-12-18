@@ -312,6 +312,15 @@ function connectionScope(data: DmQueueJob) {
   return data.accountConnectionId ? { instagramAccountId: data.accountConnectionId } : {};
 }
 
+/** A send context whose DMs are recorded as the bot's own (see recordBotSend). */
+async function botContext(
+  account: Parameters<typeof createInstagramContext>[0],
+  operationId?: string
+): Promise<InstagramContext> {
+  const context = await createInstagramContext(account, operationId);
+  return context.provider === "META" ? { ...context, recordBotSends: true } : context;
+}
+
 async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
   const {
     instagramAccountId,
@@ -433,7 +442,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
 
     let accessToken: InstagramContext;
     try {
-      accessToken = await createInstagramContext(
+      accessToken = await botContext(
         automation.instagramAccount,
         `${job.id}:${automation.id}`
       );
@@ -991,7 +1000,7 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
 
   let accessToken: InstagramContext;
   try {
-    accessToken = await createInstagramContext(
+    accessToken = await botContext(
       automation.instagramAccount,
       `${job.id}:${automation.id}`,
     );
@@ -1298,7 +1307,7 @@ async function processAskPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   try {
     let accessToken: InstagramContext;
     try {
-      accessToken = await createInstagramContext(
+      accessToken = await botContext(
         automation.instagramAccount,
         `${job.id}:${automation.id}`,
       );
@@ -1416,7 +1425,7 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
 
   let accessToken: InstagramContext;
   try {
-    accessToken = await createInstagramContext(
+    accessToken = await botContext(
       automation.instagramAccount,
       `${job.id}:${automation.id}`
     );
@@ -1520,7 +1529,7 @@ async function sendTypedReply(job: Job<ProcessMessageJob>): Promise<void> {
     });
     if (answered) return;
 
-    const context = await createInstagramContext(
+    const context = await botContext(
       automation.instagramAccount,
       `${job.id}:${automation.id}`
     );
@@ -1647,7 +1656,7 @@ async function answerMessage(job: Job<ProcessMessageJob>): Promise<void> {
 
     let accessToken: InstagramContext;
     try {
-      accessToken = await createInstagramContext(
+      accessToken = await botContext(
         automation.instagramAccount,
         `${job.id}:${automation.id}`
       );

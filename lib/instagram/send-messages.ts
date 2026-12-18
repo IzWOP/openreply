@@ -5,6 +5,7 @@ import {
   ZernioApiError,
   ZernioDeliveryUnconfirmedError,
 } from "@/lib/zernio/client";
+import { recordBotSend } from "@/lib/bot/bot-messages";
 import type { InstagramContext, ZernioContext } from "./context";
 
 type Button =
@@ -89,11 +90,14 @@ export async function sendPrivateReply({
   postId?: string;
 }) {
   if (context.provider === "META")
-    return meta.sendPrivateReply(
-      context.accessToken,
-      instagramAccountId,
-      commentId,
-      message
+    return recordBotSend(
+      context,
+      await meta.sendPrivateReply(
+        context.accessToken,
+        instagramAccountId,
+        commentId,
+        message
+      )
     );
   return sendZernioMessage({ context, commentId, postId, text: message });
 }
@@ -116,13 +120,16 @@ export async function sendPrivateReplyWithButton({
   postId?: string;
 }) {
   if (context.provider === "META")
-    return meta.sendPrivateReplyWithButton(
-      context.accessToken,
-      instagramAccountId,
-      commentId,
-      text,
-      buttonTitle,
-      payload
+    return recordBotSend(
+      context,
+      await meta.sendPrivateReplyWithButton(
+        context.accessToken,
+        instagramAccountId,
+        commentId,
+        text,
+        buttonTitle,
+        payload
+      )
     );
   return sendZernioMessage({
     context,
@@ -149,13 +156,16 @@ export async function sendDirectMessageWithButton({
   payload: string;
 }) {
   if (context.provider === "META")
-    return meta.sendDirectMessageWithButton(
-      context.accessToken,
-      instagramAccountId,
-      userId,
-      text,
-      buttonTitle,
-      payload
+    return recordBotSend(
+      context,
+      await meta.sendDirectMessageWithButton(
+        context.accessToken,
+        instagramAccountId,
+        userId,
+        text,
+        buttonTitle,
+        payload
+      )
     );
   return sendZernioMessage({
     context,
@@ -181,12 +191,15 @@ export async function sendPrivateReplyWithLinkButton({
   postId?: string;
 }) {
   if (context.provider === "META")
-    return meta.sendPrivateReplyWithLinkButton(
-      context.accessToken,
-      instagramAccountId,
-      commentId,
-      text,
-      buttons
+    return recordBotSend(
+      context,
+      await meta.sendPrivateReplyWithLinkButton(
+        context.accessToken,
+        instagramAccountId,
+        commentId,
+        text,
+        buttons
+      )
     );
   return sendZernioMessage({
     context,
@@ -209,11 +222,14 @@ export async function sendDirectMessage({
   message: string;
 }) {
   if (context.provider === "META")
-    return meta.sendDirectMessage(
-      context.accessToken,
-      instagramAccountId,
-      userId,
-      message
+    return recordBotSend(
+      context,
+      await meta.sendDirectMessage(
+        context.accessToken,
+        instagramAccountId,
+        userId,
+        message
+      )
     );
   return sendZernioMessage({ context, recipientId: userId, text: message });
 }
@@ -232,12 +248,15 @@ export async function sendDirectMessageWithLinkButton({
   buttons: meta.TemplateButton[];
 }) {
   if (context.provider === "META")
-    return meta.sendDirectMessageWithLinkButton(
-      context.accessToken,
-      instagramAccountId,
-      userId,
-      text,
-      buttons
+    return recordBotSend(
+      context,
+      await meta.sendDirectMessageWithLinkButton(
+        context.accessToken,
+        instagramAccountId,
+        userId,
+        text,
+        buttons
+      )
     );
   return sendZernioMessage({
     context,
