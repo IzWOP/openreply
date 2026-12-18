@@ -25,6 +25,7 @@ import {
   RateLimitError,
   TokenExpiredError,
   getUserFollowStatus,
+  getUserProfile,
   sendCommentReply,
   sendDirectMessage,
   sendDirectMessageWithButton,
@@ -47,6 +48,12 @@ import {
 import { recordWorkerAlert } from "@/lib/ops/worker-health";
 import { alertOnHireReply, sendHireAlert } from "@/lib/alerts/hire-alert";
 import { findUsPhone, pickTypedReply } from "@/lib/bot/typed-reply";
+import {
+  claimAutoDm,
+  dmAutoRulesOn,
+  hasHumanReplied,
+  releaseAutoDm,
+} from "@/lib/bot/dm-gate";
 import {
   buildTrackedUrl,
   renderMessageWithTracking,
@@ -1462,8 +1469,10 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   try {
     // A photo or voice note has no words for a keyword campaign to match.
-    if (job.data.messageText) await answerMessage(job);
+    const keywordMatched = job.data.messageText ? await answerMessage(job) : false;
     await sendTypedReply(job);
+    // Last, and never for a message a keyword campaign matched.
+    if (!keywordMatched) await sendAnyDmOpening(job);
   } finally {
     // Hire alerts look at every inbound DM, not only DM-trigger campaigns:
     // Work-or-Hire campaigns keep the DM trigger off. Runs after any reply so
@@ -1515,6 +1524,13 @@ async function sendTypedReply(job: Job<ProcessMessageJob>): Promise<void> {
       await prisma.postbackDelivery
         .create({ data: { id: claimId("ask_phone") } })
         .catch(() => undefined);
+    }
+    // A person on this account already answered by hand: the bot stays quiet.
+    if (
+      automation.instagramAccount.provider === "META" &&
+      (await hasHumanReplied({ accountRowId: automation.instagramAccountId, userId: senderId }))
+    ) {
+      return;
     }
     const reply = pickTypedReply(automation, {
       afterHireTap,
@@ -1570,7 +1586,144 @@ async function sendTypedReply(job: Job<ProcessMessageJob>): Promise<void> {
   }
 }
 
-async function answerMessage(job: Job<ProcessMessageJob>): Promise<void> {
+/**
+ * Someone messaged first, with no campaign keyword: send them the DM of the
+ * campaign that has openOnAnyDm on. META only. Same rules as a keyword DM:
+ * one automatic DM per person per 24 hours, none after a person has replied.
+ */
+async function sendAnyDmOpening(job: Job<ProcessMessageJob>): Promise<void> {
+  if (!dmAutoRulesOn()) return;
+  const { instagramAccountId, messageId, messageText, senderId } = job.data;
+
+  // findFirst: the oldest flagged campaign answers. A follow-gated campaign
+  // would hand out its link, so it never opens.
+  const automation = await prisma.automation.findFirst({
+    where: {
+      ...connectionScope(job.data),
+      openOnAnyDm: true,
+      requireFollow: false,
+      isActive: true,
+      instagramAccount: { instagramId: instagramAccountId, provider: "META" },
+    },
+    include: {
+      instagramAccount: true,
+      trackedLinks: {
+        select: { slug: true, label: true, destinationUrl: true },
+        orderBy: TRACKED_LINK_ORDER,
+      },
+    },
+    orderBy: { createdAt: "asc" },
+  });
+  if (!automation || !hasInstagramCredentials(automation.instagramAccount)) return;
+
+  // They already got a campaign DM (a comment or a Hire tap) in the last 7
+  // days: that chat belongs to sendTypedReply, which uses this same test.
+  const inCampaignChat = await prisma.dmLog.count({
+    where: {
+      instagramAccountId: automation.instagramAccountId,
+      commenterId: senderId,
+      status: "SENT",
+      createdAt: { gte: new Date(Date.now() - TYPED_REPLY_WINDOW_MS) },
+      NOT: { commentId: { startsWith: "dm:" } },
+    },
+  });
+  if (inCampaignChat > 0) return;
+
+  const dedupeId = `dm:open:${messageId}`;
+  const where = { automationId_commentId: { automationId: automation.id, commentId: dedupeId } };
+  const existing = await prisma.dmLog.findUnique({ where });
+  if (
+    existing?.status === "SENT" ||
+    existing?.status === "SKIPPED_PLAN_LIMIT" ||
+    existing?.dmDeliveryUnconfirmed
+  ) {
+    return;
+  }
+
+  let context: InstagramContext;
+  try {
+    context = await botContext(automation.instagramAccount, `${job.id}:${automation.id}:open`);
+  } catch {
+    return;
+  }
+
+  const block = await claimAutoDm({
+    account: automation.instagramAccount,
+    context,
+    senderId,
+    messageId,
+  });
+  if (block) {
+    console.log(`[DM gate] opening for campaign ${automation.id} not sent: ${block}`);
+    return;
+  }
+  const release = () =>
+    releaseAutoDm({ accountRowId: automation.instagramAccountId, senderId, messageId });
+
+  const commenterName =
+    (await getUserProfile({ context, recipientId: senderId }))?.username ?? null;
+  const logBase = {
+    workspaceId: automation.workspaceId,
+    automationId: automation.id,
+    instagramAccountId: automation.instagramAccountId,
+    commenterId: senderId,
+    commenterName,
+    commentText: messageText || "(photo, video or voice note)",
+    commentId: dedupeId,
+  };
+
+  const usage = await reserveWorkspaceDMSend(automation.workspaceId);
+  if (!usage.allowed) {
+    await prisma.dmLog.upsert({
+      where,
+      create: { ...logBase, status: "SKIPPED_PLAN_LIMIT", errorMessage: `Monthly DM limit reached (${usage.limit})` },
+      update: { status: "SKIPPED_PLAN_LIMIT" },
+    });
+    await release();
+    return;
+  }
+
+  try {
+    await sendRevealDirectMessage({
+      accessToken: context,
+      automation,
+      userId: senderId,
+      commenterName,
+      context: "any-DM opening",
+    });
+    await prisma.dmLog.upsert({
+      where,
+      create: { ...logBase, status: "SENT", dmSentAt: new Date() },
+      update: { status: "SENT", dmSentAt: new Date(), errorMessage: null },
+    });
+  } catch (originalError) {
+    const error = classifySendError(originalError);
+    if (isConfirmedSendRejection(error)) {
+      await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
+      await release();
+    }
+    await prisma.dmLog.upsert({
+      where,
+      create: {
+        ...logBase,
+        status: "FAILED",
+        attempts: job.attemptsMade + 1,
+        errorMessage: formatError(error),
+        dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
+      },
+      update: {
+        status: "FAILED",
+        attempts: job.attemptsMade + 1,
+        errorMessage: formatError(error),
+        dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
+      },
+    });
+    throw error;
+  }
+}
+
+async function answerMessage(job: Job<ProcessMessageJob>): Promise<boolean> {
+  let matched = false;
   const { instagramAccountId, messageId, messageText, senderId } = job.data;
 
   const automations = await prisma.automation.findMany({
@@ -1603,6 +1756,7 @@ async function answerMessage(job: Job<ProcessMessageJob>): Promise<void> {
         );
 
     if (!matchResult.matched) continue;
+    matched = true;
 
     const existingLog = await prisma.dmLog.findUnique({
       where: {
@@ -1681,13 +1835,30 @@ async function answerMessage(job: Job<ProcessMessageJob>): Promise<void> {
       continue;
     }
 
+    // Shared rules for automatic DMs. META only, and only when switched on.
+    const gated = dmAutoRulesOn() && automation.instagramAccount.provider === "META";
+    if (gated) {
+      const block = await claimAutoDm({
+        account: automation.instagramAccount,
+        context: accessToken,
+        senderId,
+        messageId,
+      });
+      if (block) {
+        console.log(`[DM gate] keyword DM for campaign ${automation.id} not sent: ${block}`);
+        break;
+      }
+    }
+
     // Reuse a name captured on an earlier interaction so {username} still
     // renders — the messages webhook carries only the sender's IGSID.
     const priorLog = await prisma.dmLog.findFirst({
       where: { automationId: automation.id, commenterId: senderId },
       select: { commenterName: true },
     });
-    const commenterName = priorLog?.commenterName ?? null;
+    const commenterName =
+      priorLog?.commenterName ??
+      (gated ? (await getUserProfile({ context: accessToken, recipientId: senderId }))?.username ?? null : null);
 
     // Follow gate: anyone not confirmed as a follower gets the prompt instead of
     // the link, with the same `followcheck:` button that re-verifies on tap.
@@ -1727,6 +1898,7 @@ async function answerMessage(job: Job<ProcessMessageJob>): Promise<void> {
           errorMessage: `Monthly DM limit reached (${usage.limit})`,
         },
       });
+      if (gated) await releaseAutoDm({ accountRowId: automation.instagramAccountId, senderId, messageId });
       continue;
     }
 
@@ -1795,6 +1967,8 @@ async function answerMessage(job: Job<ProcessMessageJob>): Promise<void> {
           errorMessage: null,
         },
       });
+      // One automatic DM per person: no second campaign may send one.
+      if (gated) break;
     } catch (error) {
       await releaseWorkspaceDMReservation(
         automation.workspaceId,
@@ -1822,9 +1996,13 @@ async function answerMessage(job: Job<ProcessMessageJob>): Promise<void> {
           dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
         },
       });
+      if (gated && isConfirmedSendRejection(error)) {
+        await releaseAutoDm({ accountRowId: automation.instagramAccountId, senderId, messageId });
+      }
       throw error;
     }
   }
+  return matched;
 }
 
 async function dispatchJob(job: Job<DmQueueJob>): Promise<void> {

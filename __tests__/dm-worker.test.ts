@@ -18,6 +18,8 @@ const {
   mockReleaseWorkspaceDMReservation,
   mockSendHireAlert,
   mockAlertOnHireReply,
+  mockGetUserProfile,
+  mockGetConversationWithUser,
 } = vi.hoisted(() => ({
   mockPrisma: {
     zernioConnection: { findUnique: vi.fn() },
@@ -29,10 +31,21 @@ const {
     dmLog: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
+      findMany: vi.fn(),
+      count: vi.fn(),
       upsert: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
       create: vi.fn(),
+    },
+    dmChat: {
+      upsert: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(),
+      findUnique: vi.fn(),
+    },
+    dmEcho: {
+      findMany: vi.fn(),
     },
     instagramAccount: {
       findUnique: vi.fn(),
@@ -42,6 +55,7 @@ const {
     },
     botMessage: {
       createMany: vi.fn(),
+      findMany: vi.fn(),
     },
   },
   mockSendPrivateReply: vi.fn(),
@@ -60,6 +74,8 @@ const {
   mockReleaseWorkspaceDMReservation: vi.fn(),
   mockSendHireAlert: vi.fn(),
   mockAlertOnHireReply: vi.fn(),
+  mockGetUserProfile: vi.fn(),
+  mockGetConversationWithUser: vi.fn(),
 }));
 
 vi.mock("@/lib/alerts/hire-alert", () => ({
@@ -76,6 +92,8 @@ vi.mock("@/lib/meta/client", () => ({
   sendPrivateReplyWithLinkButton: mockSendPrivateReplyWithLinkButton,
   sendPrivateReplyWithButton: mockSendPrivateReplyWithButton,
   getUserFollowStatus: mockGetUserFollowStatus,
+  getUserProfile: mockGetUserProfile,
+  getConversationWithUser: mockGetConversationWithUser,
   sendDirectMessageWithButton: mockSendDirectMessageWithButton,
   sendDirectMessage: mockSendDirectMessage,
   sendDirectMessageWithLinkButton: mockSendDirectMessageWithLinkButton,
@@ -256,6 +274,18 @@ beforeEach(() => {
   });
   mockPrisma.operationalEvent.create.mockResolvedValue({});
   mockPrisma.botMessage.createMany.mockReset().mockResolvedValue({ count: 1 });
+  mockPrisma.botMessage.findMany.mockReset().mockResolvedValue([]);
+  mockPrisma.dmLog.count.mockReset().mockResolvedValue(0);
+  mockPrisma.dmLog.findMany.mockReset().mockResolvedValue([]);
+  mockPrisma.dmChat.upsert
+    .mockReset()
+    .mockResolvedValue({ id: "chat_1", historyCheckedAt: new Date(), humanRepliedAt: null });
+  mockPrisma.dmChat.update.mockReset().mockResolvedValue({});
+  mockPrisma.dmChat.updateMany.mockReset().mockResolvedValue({ count: 1 });
+  mockPrisma.dmChat.findUnique.mockReset().mockResolvedValue(null);
+  mockPrisma.dmEcho.findMany.mockReset().mockResolvedValue([]);
+  mockGetUserProfile.mockReset().mockResolvedValue({ username: "dm_person", name: null });
+  mockGetConversationWithUser.mockReset().mockResolvedValue([]);
   mockDecryptToken.mockReturnValue("decrypted_token");
   mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "LINK" });
   mockReserveWorkspaceDMSend.mockResolvedValue({
@@ -301,6 +331,10 @@ beforeEach(() => {
     message_id: "msg_006",
   });
   mockGetUserFollowStatus.mockResolvedValue(true);
+});
+
+afterEach(() => {
+  delete process.env.DM_AUTO_RULES;
 });
 
 describe("DM Worker — comments left on an ad", () => {
@@ -2236,5 +2270,319 @@ describe("DM Worker — automatic answer to a typed message", () => {
     await processor(job());
     expect(mockSendDirectMessage).not.toHaveBeenCalled();
     expect(claims.size).toBe(0);
+  });
+});
+
+describe("DM Worker — automatic DM rules", () => {
+  const metaAccount = { ...mockAutomation.instagramAccount, provider: "META" };
+  const keywordCampaign = {
+    ...mockAutomation,
+    instagramAccount: metaAccount,
+    dmTriggerEnabled: true,
+    openOnAnyDm: false,
+    requireFollow: false,
+    followPromptMessage: null,
+    followPromptButtonLabel: null,
+    trackedLinks: [],
+  };
+  const openingCampaign = {
+    ...keywordCampaign,
+    dmTriggerEnabled: false,
+    openOnAnyDm: true,
+  };
+  const latestCommentDm = {
+    id: "log_comment",
+    commentId: "1789",
+    commenterName: "maria_h",
+    automation: {
+      ...keywordCampaign,
+      typedReplyMessage: "Thanks {username}! We got your message.",
+      askPhoneMessage: null,
+      phoneThanksMessage: null,
+    },
+  };
+
+  function messageJob(data: Record<string, unknown> = {}) {
+    return {
+      name: "process-message",
+      data: {
+        instagramAccountId: "ig_456",
+        messageId: "mid_open",
+        messageText: "hola",
+        senderId: "commenter_999",
+        ...data,
+      },
+      id: "message_job_open",
+      attemptsMade: 0,
+    };
+  }
+
+  // Lookups on dmLog.findFirst: the newest campaign DM (status SENT) or the
+  // keyword-answer check (commentId dm:...), which is empty unless set.
+  const newestCampaignDm = (log: unknown) =>
+    mockPrisma.dmLog.findFirst.mockImplementation(async (args: { where: { commentId?: string } }) =>
+      args.where.commentId ? null : log
+    );
+
+  beforeEach(() => {
+    process.env.DM_AUTO_RULES = "on";
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    mockPrisma.automation.findFirst.mockResolvedValue(openingCampaign);
+    mockMatchKeywords.mockReturnValue({ matched: false, matchedKeyword: null });
+  });
+
+  it("sends the opening, with the link button and the hire button, to a DM with no keyword", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...openingCampaign,
+      linkButtonLabel: "Looking for work",
+      secondButtonLabel: "Looking to hire us",
+      secondButtonReply: "Great! Tell us the job, the city and the date.",
+      trackedLinks: [
+        { slug: "apply1", label: "Apply", destinationUrl: "https://example.com/apply" },
+      ],
+    });
+    await getProcessor()(messageJob());
+    expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      expect.any(String),
+      [
+        { title: "Looking for work", url: "http://localhost:3000/r/apply1" },
+        { title: "Looking to hire us", payload: "ask:auto_789" },
+      ]
+    );
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+  });
+
+  it("logs the opening as dm:open:<message id>", async () => {
+    await getProcessor()(messageJob());
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Hey dm_person! Here is the link: https://example.com"
+    );
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          automationId_commentId: { automationId: "auto_789", commentId: "dm:open:mid_open" },
+        },
+        create: expect.objectContaining({ status: "SENT", commentId: "dm:open:mid_open" }),
+      })
+    );
+  });
+
+  it("sends the opening for a photo with no words", async () => {
+    await getProcessor()(messageJob({ messageText: "", hasMedia: true }));
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          commentId: "dm:open:mid_open",
+          commentText: "(photo, video or voice note)",
+        }),
+      })
+    );
+  });
+
+  it("sends no opening while DM_AUTO_RULES is off", async () => {
+    delete process.env.DM_AUTO_RULES;
+    await getProcessor()(messageJob());
+    expect(mockPrisma.automation.findFirst).not.toHaveBeenCalled();
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+  });
+
+  it("sends no opening when no campaign has openOnAnyDm on", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(null);
+    await getProcessor()(messageJob());
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+  });
+
+  it("sends no opening when a keyword campaign matched the message, even if the gate blocked that reply", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([keywordCampaign]);
+    mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "LINK" });
+    mockPrisma.dmChat.updateMany.mockResolvedValue({ count: 0 });
+    await getProcessor()(messageJob({ messageText: "the LINK please" }));
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockPrisma.automation.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("sends no opening to someone who got a comment DM in the last 7 days; the typed reply answers instead", async () => {
+    newestCampaignDm(latestCommentDm);
+    mockPrisma.dmLog.count.mockImplementation(async (args: { where: { NOT?: { commentId?: { startsWith?: string } } } }) =>
+      args.where.NOT?.commentId?.startsWith ? 1 : 0
+    );
+    await getProcessor()(messageJob());
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Thanks maria_h! We got your message."
+    );
+    expect(mockPrisma.dmLog.upsert).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ commentId: "dm:open:mid_open" }),
+      })
+    );
+  });
+
+  it("sends neither a typed reply nor an opening twice for one message", async () => {
+    await getProcessor()(messageJob());
+    mockPrisma.dmLog.findUnique.mockImplementation(async (args: { where: { automationId_commentId: { commentId: string } } }) =>
+      args.where.automationId_commentId.commentId === "dm:open:mid_open" ? { status: "SENT" } : null
+    );
+    await getProcessor()(messageJob());
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no opening when a person on the account already replied", async () => {
+    mockPrisma.dmChat.findUnique.mockResolvedValue({ humanRepliedAt: new Date() });
+    await getProcessor()(messageJob());
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockPrisma.dmChat.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("sends no second opening inside 24 hours", async () => {
+    mockPrisma.dmLog.count.mockImplementation(async (args: { where: { NOT?: { commentId?: { startsWith?: string } } } }) =>
+      args.where.NOT?.commentId?.startsWith ? 0 : 1
+    );
+    await getProcessor()(messageJob({ messageId: "mid_second" }));
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+  });
+
+  it("gives the claim back when Instagram refuses the opening", async () => {
+    mockSendDirectMessage.mockRejectedValueOnce(
+      new MetaApiError(10, undefined, undefined, "This message is not allowed")
+    );
+    await expect(getProcessor()(messageJob())).rejects.toThrow();
+    expect(mockPrisma.dmChat.updateMany).toHaveBeenCalledWith({
+      where: { instagramAccountId: "ig_account_row_1", userId: "commenter_999", lastAutoDmMessageId: "mid_open" },
+      data: { lastAutoDmAt: null, lastAutoDmMessageId: null },
+    });
+  });
+
+  it("does not retry an opening whose delivery is unconfirmed", async () => {
+    mockSendDirectMessage.mockRejectedValueOnce(new MetaApiError(1, undefined, undefined, "An unknown error occurred"));
+    await expect(getProcessor()(messageJob())).rejects.toThrow();
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ status: "FAILED", dmDeliveryUnconfirmed: true }),
+      })
+    );
+    mockPrisma.dmLog.findUnique.mockResolvedValue({ status: "FAILED", dmDeliveryUnconfirmed: true });
+    await getProcessor()(messageJob({ messageId: "mid_open" }));
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the hire button on a keyword DM", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...keywordCampaign,
+        linkButtonLabel: "Looking for work",
+        secondButtonLabel: "Looking to hire us",
+        secondButtonReply: "Great! Tell us the job, the city and the date.",
+        trackedLinks: [
+          { slug: "apply1", label: "Apply", destinationUrl: "https://example.com/apply" },
+        ],
+      },
+    ]);
+    mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "LINK" });
+    await getProcessor()(messageJob({ messageText: "the LINK please" }));
+    expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      expect.any(String),
+      [
+        { title: "Looking for work", url: "http://localhost:3000/r/apply1" },
+        { title: "Looking to hire us", payload: "ask:auto_789" },
+      ]
+    );
+  });
+
+  it("stops after the first keyword campaign when the rules are on", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...keywordCampaign, id: "auto_A" },
+      { ...keywordCampaign, id: "auto_B" },
+    ]);
+    mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "LINK" });
+    await getProcessor()(messageJob({ messageText: "the LINK please" }));
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send a keyword DM after a person replied", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([keywordCampaign]);
+    mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "LINK" });
+    mockPrisma.dmChat.findUnique.mockResolvedValue({ humanRepliedAt: new Date() });
+    await getProcessor()(messageJob({ messageText: "the LINK please" }));
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+  });
+
+  it("does not send the typed reply after a person replied", async () => {
+    newestCampaignDm(latestCommentDm);
+    mockPrisma.dmChat.findUnique.mockResolvedValue({ humanRepliedAt: new Date() });
+    await getProcessor()(messageJob());
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+  });
+
+  it("leaves Zernio keyword DMs unchanged with the rules on", async () => {
+    mockPrisma.zernioConnection.findUnique.mockResolvedValue({ apiKey: "encrypted_key" });
+    const zernioAccount = {
+      ...keywordCampaign.instagramAccount,
+      provider: "ZERNIO",
+      workspaceId: "workspace_123",
+      zernioAccountId: "zernio_selected",
+      accessToken: "",
+    };
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...keywordCampaign, instagramAccount: zernioAccount },
+    ]);
+    mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "LINK" });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ messageId: "sent" })));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await getProcessor()(messageJob({ messageText: "the LINK please" }));
+      expect(fetchMock).toHaveBeenCalled();
+      expect(mockPrisma.dmChat.findUnique).not.toHaveBeenCalled();
+      expect(mockPrisma.dmChat.upsert).not.toHaveBeenCalled();
+      expect(mockGetUserProfile).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("leaves keyword DMs unchanged with the rules off", async () => {
+    delete process.env.DM_AUTO_RULES;
+    mockPrisma.automation.findMany.mockResolvedValue([keywordCampaign]);
+    mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "LINK" });
+    await getProcessor()(messageJob({ messageText: "the LINK please" }));
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Hey commenter_user! Here is the link: https://example.com"
+    );
+    expect(mockPrisma.dmChat.findUnique).not.toHaveBeenCalled();
+    expect(mockPrisma.dmChat.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("marks worker sends so their ids are recorded", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...openingCampaign,
+      linkButtonLabel: "Looking for work",
+      trackedLinks: [
+        { slug: "apply1", label: "Apply", destinationUrl: "https://example.com/apply" },
+      ],
+    });
+    await getProcessor()(messageJob());
+    expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalled();
+    expect(mockPrisma.botMessage.createMany).toHaveBeenCalledWith({
+      data: [{ id: "msg_006" }],
+      skipDuplicates: true,
+    });
   });
 });

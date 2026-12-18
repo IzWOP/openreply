@@ -22,6 +22,24 @@ export async function getUserFollowStatus({
   }
 }
 
+/** The username and name of someone in an open conversation, or null. */
+export async function getUserProfile({
+  context,
+  recipientId,
+}: {
+  context: InstagramContext;
+  recipientId: string;
+}): Promise<{ username: string | null; name: string | null } | null> {
+  if (context.provider === "META") {
+    try {
+      return await meta.getUserProfile(context.accessToken, recipientId);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export async function getMediaInsights({
   context,
   mediaId,

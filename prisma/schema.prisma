@@ -185,12 +185,15 @@ model Automation {
   // keywords above. Independent of the post trigger — a DM has no media, so
   // postId / matchAnyPost do not apply to it.
   dmTriggerEnabled Boolean @default(false)
+  // Also send this campaign's DM when someone messages first with no keyword.
+  // META accounts only, and only while the worker has DM_AUTO_RULES=on.
+  openOnAnyDm Boolean @default(false)
   dmMessage      String
   openingDmEnabled     Boolean @default(false)
   openingDmMessage     String?
   openingDmButtonLabel String?
   linkButtonLabel      String?
-  // Optional second button in the link DM (comment trigger only). Tapping it
+  // Optional second button in the link DM (comment and DM triggers). Tapping it
   // sends secondButtonReply as a plain DM, e.g. "Looking to hire us" ->
   // "Tell us the job, the city and the date." Both must be set to show it.
   secondButtonLabel    String?

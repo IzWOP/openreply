@@ -39,6 +39,21 @@ export async function getConversations({
   }));
 }
 
+/** The newest messages of the account's conversation with one person (META only). Throws on any API error. */
+export async function getConversationWithUser({
+  context,
+  igUserId,
+  userId,
+}: {
+  context: InstagramContext;
+  igUserId: string;
+  userId: string;
+}): Promise<meta.InstagramMessage[]> {
+  if (context.provider === "META")
+    return meta.getConversationWithUser(context.accessToken, igUserId, userId);
+  throw new Error("Conversation history is not available for this provider");
+}
+
 export async function getConversationMessages({
   context,
   conversationId,

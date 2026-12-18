@@ -283,6 +283,30 @@ export async function getUserFollowStatus(
   }
 }
 
+/** The username and name of someone in an open conversation, or null. */
+export async function getUserProfile(
+  accessToken: string,
+  recipientId: string
+): Promise<{ username: string | null; name: string | null } | null> {
+  const url = new URL(`${instagramGraphBase()}/${recipientId}`);
+  url.searchParams.set("fields", "name,username");
+  try {
+    const response = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return {
+      username: typeof data?.username === "string" ? data.username : null,
+      name: typeof data?.name === "string" ? data.name : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * A tappable web_url button in a DM button template. Instagram's button
  * template supports up to 3 buttons; titles are capped at 20 chars by Meta.
@@ -624,6 +648,26 @@ export async function getConversationMessages(
     response
   );
   return data.messages?.data ?? [];
+}
+
+/** The newest 20 messages of the account's conversation with one person. Throws on any API error. */
+export async function getConversationWithUser(
+  accessToken: string,
+  igUserId: string,
+  userId: string
+): Promise<InstagramMessage[]> {
+  const url = new URL(`${instagramGraphBase()}/${igUserId}/conversations`);
+  url.searchParams.set("platform", "instagram");
+  url.searchParams.set("user_id", userId);
+  url.searchParams.set("fields", "messages.limit(20){id,created_time,from}");
+  const data = await handleResponse<{ data?: InstagramConversation[] }>(
+    await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    })
+  );
+  return data.data?.[0]?.messages?.data ?? [];
 }
 
 export async function getUserInfo(accessToken: string): Promise<InstagramUser> {
