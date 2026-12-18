@@ -15,30 +15,37 @@ export async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code");
   const error = request.nextUrl.searchParams.get("error");
   const state = verifyOAuthState(request.nextUrl.searchParams.get("state"));
+  const ownerFlow = state?.owner === true;
   const baseUrl = getBaseUrl();
 
   if (error) {
-    return NextResponse.redirect(`${baseUrl}/settings?instagram=denied`);
+    return NextResponse.redirect(
+      ownerFlow
+        ? `${baseUrl}/connected?status=denied`
+        : `${baseUrl}/settings?instagram=denied`
+    );
   }
 
   if (!code || !state) {
     return NextResponse.redirect(`${baseUrl}/settings?instagram=invalid`);
   }
 
-  const session = await auth();
-  if (!session?.user?.id) {
-    return NextResponse.redirect(`${baseUrl}/login`);
-  }
+  if (!ownerFlow) {
+    const session = await auth();
+    if (!session?.user?.id) {
+      return NextResponse.redirect(`${baseUrl}/login`);
+    }
 
-  const membership = await prisma.workspaceMember.findFirst({
-    where: {
-      workspaceId: state.workspaceId,
-      userId: session.user.id,
-    },
-  });
+    const membership = await prisma.workspaceMember.findFirst({
+      where: {
+        workspaceId: state.workspaceId,
+        userId: session.user.id,
+      },
+    });
 
-  if (!membership || !canManageWorkspace(membership.role)) {
-    return NextResponse.redirect(`${baseUrl}/settings?instagram=forbidden`);
+    if (!membership || !canManageWorkspace(membership.role)) {
+      return NextResponse.redirect(`${baseUrl}/settings?instagram=forbidden`);
+    }
   }
 
   try {
@@ -62,7 +69,9 @@ export async function GET(request: NextRequest) {
 
     if (!connection.allowed) {
       return NextResponse.redirect(
-        `${baseUrl}/settings?instagram=already_connected`
+        ownerFlow
+          ? `${baseUrl}/connected?status=already`
+          : `${baseUrl}/settings?instagram=already_connected`
       );
     }
 
@@ -95,12 +104,16 @@ export async function GET(request: NextRequest) {
       const updated = await prisma.instagramAccount.updateMany({
         where: { id: existing.id, workspaceId: state.workspaceId, provider: 'META' }, data,
       });
-      if (!updated.count) return NextResponse.redirect(`${baseUrl}/settings?instagram=already_connected`);
+      if (!updated.count) return NextResponse.redirect(ownerFlow ? `${baseUrl}/connected?status=already` : `${baseUrl}/settings?instagram=already_connected`);
     } else {
       await prisma.instagramAccount.create({ data: { ...data, workspaceId: state.workspaceId, instagramId, provider: 'META' } });
     }
 
-    return NextResponse.redirect(`${baseUrl}/dashboard?connected=true`);
+    return NextResponse.redirect(
+      ownerFlow
+        ? `${baseUrl}/connected?status=ok`
+        : `${baseUrl}/dashboard?connected=true`
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";
     console.error("[Instagram Callback] Error:", err);
@@ -120,9 +133,11 @@ export async function GET(request: NextRequest) {
       .catch(() => {});
 
     return NextResponse.redirect(
-      `${baseUrl}/settings?instagram=failed&reason=${encodeURIComponent(
-        message.slice(0, 200)
-      )}`
+      ownerFlow
+        ? `${baseUrl}/connected?status=failed`
+        : `${baseUrl}/settings?instagram=failed&reason=${encodeURIComponent(
+            message.slice(0, 200)
+          )}`
     );
   }
 }

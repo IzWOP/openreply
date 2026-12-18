@@ -18,10 +18,12 @@ const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 16;
 const AUTH_TAG_LENGTH = 16;
 const STATE_MAX_AGE_MS = 10 * 60 * 1000;
+const OWNER_LINK_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 interface OAuthStatePayload {
   workspaceId: string;
   ts: number;
+  owner?: boolean;
 }
 
 function base64UrlEncode(value: string): string {
@@ -45,6 +47,13 @@ export function createOAuthState(workspaceId: string): string {
   return `${payload}.${signState(payload)}`;
 }
 
+export function createOwnerConnectState(workspaceId: string): string {
+  const payload = base64UrlEncode(
+    JSON.stringify({ workspaceId, ts: Date.now(), owner: true } satisfies OAuthStatePayload)
+  );
+  return `${payload}.${signState(payload)}`;
+}
+
 export function verifyOAuthState(state: string | null): OAuthStatePayload | null {
   if (!state) return null;
 
@@ -64,7 +73,8 @@ export function verifyOAuthState(state: string | null): OAuthStatePayload | null
 
   try {
     const parsed = JSON.parse(base64UrlDecode(payload)) as OAuthStatePayload;
-    if (!parsed.workspaceId || Date.now() - parsed.ts > STATE_MAX_AGE_MS) {
+    const maxAge = parsed.owner === true ? OWNER_LINK_MAX_AGE_MS : STATE_MAX_AGE_MS;
+    if (!parsed.workspaceId || Date.now() - parsed.ts > maxAge) {
       return null;
     }
 
